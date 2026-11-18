@@ -140,6 +140,12 @@ class ActivityEngine {
       final a = dt / (2.5 + dt);
       _up = (_up * (1 - a) + s.acceleration.unit * a).unit;
     }
+    // Only tilting (nodding, leaning) distorts the projected vertical signal.
+    // Yaw around the gravity axis, e.g. shaking the head while walking, does
+    // not, so it must not suppress step peaks.
+    final gyro = s.gyroscope;
+    final yawRate = gyro == null ? 0.0 : gyro.dot(_up);
+    final tiltRate = gyro == null ? 0.0 : (gyro - _up * yawRate).length;
     final vertical = s.acceleration.dot(_up) - _gravityMagnitude;
     _smooth += dt / (0.055 + dt) * (vertical - _smooth);
     movement = _smooth;
@@ -157,7 +163,7 @@ class ActivityEngine {
       if (_jumps.inMotion || clipped) {
         _steps.reset();
       } else {
-        count = _steps.add(s.seconds, _smooth, angularSpeed);
+        count = _steps.add(s.seconds, _smooth, tiltRate, dt);
       }
       return ActivityUpdate(steps: count, jump: jump);
     }
@@ -184,55 +190,111 @@ class ActivityEngine {
 }
 
 class _StepDetector {
-  double _previous = 0, _slope = 0, _trough = 0, _amplitude = 2;
-  double _lastPeak = -100, _previousInterval = 0;
+  /// High-pass time constant: 1 / (2π · 0.5 Hz). Together with the 55 ms
+  /// low-pass in the engine this forms a 0.5–2.9 Hz band-pass that removes
+  /// slow nodding, posture changes and residual gravity error.
+  static const _highPassTau = 0.32;
+
+  /// Number of recent single-step intervals that form the cadence estimate.
+  static const _cadenceWindow = 4;
+
+  double _baseline = 0, _previous = 0, _slope = 0, _trough = 0, _amplitude = 2;
+  double _lastPeak = -100;
+  final _intervals = <double>[];
   int _pending = 0;
-  bool _confirmedBout = false;
+  bool _confirmedBout = false, _outlierSeen = false;
   void reset() {
-    _previous = _slope = _trough = 0;
+    _baseline = _previous = _slope = _trough = 0;
     _amplitude = 2;
     _lastPeak = -100;
-    _previousInterval = 0;
+    _intervals.clear();
     _pending = 0;
-    _confirmedBout = false;
+    _confirmedBout = _outlierSeen = false;
   }
 
-  int add(double time, double value, double angularSpeed) {
-    _trough = math.min(_trough, value);
-    final slope = value - _previous;
+  /// Median of the recent single-step intervals, 0 before the first one.
+  /// Unlike the last interval alone, one odd step does not shift it.
+  double get _cadence {
+    if (_intervals.isEmpty) return 0;
+    final sorted = [..._intervals]..sort();
+    final mid = sorted.length ~/ 2;
+    return sorted.length.isOdd
+        ? sorted[mid]
+        : (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  /// Steps this interval represents if it fits the cadence, otherwise 0.
+  ///
+  /// Inside a confirmed bout an interval close to 2× or 3× the cadence counts
+  /// the missed steps in between (e.g. peaks suppressed by tilting). The
+  /// tolerance is tighter than for single steps to keep random peaks out.
+  int _stepsIn(double interval) {
+    final cadence = _cadence;
+    if (cadence == 0) return interval <= 1.5 ? 1 : 0;
+    final multiple = (interval / cadence).round();
+    if (multiple <= 1) {
+      return interval <= 1.5 && (interval - cadence).abs() < cadence * 0.4
+          ? 1
+          : 0;
+    }
+    if (_confirmedBout &&
+        multiple <= 3 &&
+        (interval - multiple * cadence).abs() < cadence * 0.25) {
+      return multiple;
+    }
+    return 0;
+  }
+
+  /// [value] is the low-passed vertical acceleration in m/s², [tiltRate] the
+  /// gyro rate perpendicular to gravity in rad/s.
+  int add(double time, double value, double tiltRate, double dt) {
+    _baseline += dt / (_highPassTau + dt) * (value - _baseline);
+    final signal = value - _baseline;
+    _trough = math.min(_trough, signal);
+    final slope = signal - _previous;
     var count = 0;
     if (_slope > 0 &&
         slope <= 0 &&
         _previous > math.max(0.65, _amplitude * 0.28) &&
         _previous - _trough > 1.1 &&
-        angularSpeed < 1.6) {
+        tiltRate < 1.6) {
       final interval = time - _lastPeak;
       if (interval >= 0.28) {
-        final regular = interval <= 1.5 &&
-            (_previousInterval == 0 ||
-                (interval - _previousInterval).abs() < _previousInterval * 0.4);
-        if (!regular) {
-          _pending = 1;
-          _confirmedBout = false;
-          _previousInterval = 0;
-        } else {
-          _pending++;
+        final steps = _stepsIn(interval);
+        if (steps > 0) {
+          _outlierSeen = false;
+          _pending += steps;
           if (_confirmedBout) {
-            count = 1;
+            count = steps;
           } else if (_pending >= 3) {
             count = _pending; // Confirm the first steps retroactively.
             _confirmedBout = true;
           }
-          _previousInterval = interval;
+          _intervals.add(interval / steps);
+          if (_intervals.length > _cadenceWindow) _intervals.removeAt(0);
+          _acceptPeak(time);
+        } else if (_confirmedBout && !_outlierSeen && interval <= 1.5) {
+          // Tolerate one irregular peak in a running bout: ignore it, so the
+          // next interval is measured from the last accepted step. A spurious
+          // extra peak is then skipped, a missed step is bridged above.
+          _outlierSeen = true;
+        } else {
+          _pending = 1;
+          _confirmedBout = _outlierSeen = false;
+          _intervals.clear();
+          _acceptPeak(time);
         }
-        _lastPeak = time;
-        _amplitude = 0.8 * _amplitude + 0.2 * (_previous - _trough);
-        _trough = 0;
       }
     }
     _slope = slope;
-    _previous = value;
+    _previous = signal;
     return count;
+  }
+
+  void _acceptPeak(double time) {
+    _lastPeak = time;
+    _amplitude = 0.8 * _amplitude + 0.2 * (_previous - _trough);
+    _trough = 0;
   }
 }
 

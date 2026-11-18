@@ -122,6 +122,41 @@ void main() {
     }
     expect(r.steps, 0);
   });
+  test('shaking the head (yaw) while walking keeps every step', () {
+    final r = _Replay()..still();
+    const hz = 2.0;
+    for (var i = 0; i < 20 / hz * 100; i++) {
+      final t = i / 100;
+      // "No" shake: ±30° at 1.5 Hz around the vertical axis, ~4.9 rad/s peak.
+      final yaw = 0.52 * 2 * math.pi * 1.5 * math.cos(2 * math.pi * 1.5 * t);
+      r.sample(
+        ActivityEngine.gravity + 2.8 * math.sin(2 * math.pi * hz * t),
+        gyro: MotionVector(0, 0, yaw),
+      );
+    }
+    r.still(0.4);
+    expect(r.steps, 20);
+  });
+  test('shaking the head while standing is not a step', () {
+    final r = _Replay()..still();
+    for (var i = 0; i < 1000; i++) {
+      final yaw = 4.9 * math.cos(2 * math.pi * 1.5 * i / 100);
+      r.sample(ActivityEngine.gravity, gyro: MotionVector(0, 0, yaw));
+    }
+    expect(r.steps, 0);
+  });
+  test('fast tilting still suppresses step peaks', () {
+    final r = _Replay()..still();
+    for (var i = 0; i < 1000; i++) {
+      final t = i / 100;
+      r.sample(
+        ActivityEngine.gravity + 2.8 * math.sin(2 * math.pi * 2 * t),
+        // In phase with the peaks, so every peak sees ~3 rad/s of tilt.
+        gyro: MotionVector(3 * math.sin(2 * math.pi * 2 * t), 0, 0),
+      );
+    }
+    expect(r.steps, 0);
+  });
   for (final kind in [ActivityKind.squats, ActivityKind.pushUps]) {
     test('${kind.label} counts full cycles without counting steps', () {
       final r = _Replay()

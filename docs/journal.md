@@ -68,6 +68,30 @@ Formatierungsprüfung der geänderten Dart-Dateien ohne Änderungen.
 **Offen:** Hardware-/Nutzerevaluation, belastbare Parameter und Abgrenzung von
 Kopfbewegungen gegenüber echten Körperzyklen. Kein Nachweis von Ausführungsqualität.
 
+## 2026-11-08: Schrittzähler robuster gemacht
+
+**Was:** Fünf Änderungen am `_StepDetector` in `activity_engine.dart`:
+
+1. **Kopfschütteln:** Die Drehrate wird in Gieren (um die Schwerkraftachse) und Kippen zerlegt. Nur Kippen über 1,6 rad/s unterdrückt Peaks.
+2. **Band-Pass:** Zusätzlicher Hochpass bei 0,5 Hz vor der Peak-Erkennung, zusammen mit dem bestehenden Tiefpass ein Band von 0,5–2,9 Hz. Gilt nur für den Schrittzähler.
+3. **Median-Kadenz:** Die Regelmäßigkeit wird gegen den Median der letzten 4 Schrittabstände geprüft statt nur gegen den vorigen.
+4. **Lücken überbrücken:** In einer bestätigten Gehphase zählt ein Abstand von etwa 2× oder 3× der Kadenz (±25 %) die fehlenden Schritte mit, statt die Gehphase abzubrechen.
+5. **Ein Ausreißer erlaubt:** Ein einzelner unregelmäßiger Peak in einer bestätigten Gehphase wird ignoriert. Erst ein zweiter in Folge beendet sie.
+
+**Warum:** Bei Tests mit der Hardware fielen Schritte weg, solange der Kopf beim Gehen geschüttelt wurde. Die Gyro-Schwelle galt für den Betrag der Drehrate, Kopfschütteln erreicht etwa 5 rad/s, verändert die vertikale Beschleunigung aber nicht. Jeder unterdrückte Peak verdoppelte außerdem den nächsten Schrittabstand, die Gehphase brach ab und es brauchte 3 neue Peaks. Punkte 2–5 sollen mehr echte Schritte durchlassen, ohne die Schwellen zu senken: Überbrücken und Ausreißer gelten nur in bereits bestätigten Gehphasen, der Start einer Gehphase bleibt so streng wie vorher. Der Hochpass liegt bei 0,5 statt 0,7 Hz, damit sehr langsames Gehen (ca. 0,8 Schritte/s) nicht zu stark gedämpft wird.
+
+**Verworfen:** Die Gyro-Schwelle einfach anheben, weil dann auch schnelles Nicken durchkäme, das die vertikale Beschleunigung tatsächlich verfälscht.
+
+**Ergebnis:** Nur synthetische Tests mit 100 Hz. Gehen mit 2 Hz und gleichzeitigem Kopfschütteln (Gieren, Spitze 4,9 rad/s): 20 von 20 Schritten. Kopfschütteln im Stehen: 0 Schritte. Auf dem aktuellen `main` (Stand 2026-11-18) bestehen alle 77 Activity-Tracker-Tests und 219 Tests insgesamt. Für Punkte 2–5 gibt es noch keine eigenen Tests. Keine Messung mit Personen.
+
+**Offen:**
+
+- Mit echten Aufnahmen vorher/nachher vergleichen, besonders die Negativbeispiele (Kopfschütteln und Nicken im Stehen, Hinsetzen, Aufstehen).
+- Eigene Tests für Band-Pass, Überbrücken und Ausreißer.
+- Kopf zur Schulter neigen (Rollen) unterdrückt weiterhin Schritte.
+- Einzelne langsame Schritte werden weiterhin nicht gezählt.
+- [algorithmen/schrittzaehler.md](algorithmen/schrittzaehler.md) beschreibt erst Änderung 1.
+
 ## 2026-11-06: Android-Build auf Java 25 umgestellt
 
 **Was:** Gradle von 8.14 auf 9.3.1 aktualisiert, AGP von 8.12.1 auf 9.1.0, Kotlin von 2.2.21 auf 2.4.0.
