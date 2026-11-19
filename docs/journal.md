@@ -2,6 +2,20 @@
 
 Neueste Einträge oben. Format siehe [README](README.md#journal-eintrag).
 
+## 2026-11-19: Laufen als Übung, automatisch erkannt
+
+**Was:** Neue Laufen-Funktion im Activity Tracker, Details in [algorithmen/laufen.md](algorithmen/laufen.md). Manuell startbar, startet nach 4 Minuten Laufen automatisch (rückdatiert) und endet nach 4 Minuten ohne Laufen. Gehen am Anfang und Ende wird abgeschnitten, Gehen dazwischen zählt mit. Erfasst werden Laufzeit, Distanz, Pace, Kadenz und Herzfrequenz, als Mittelwerte und Verläufe in der Zusammenfassung. Die Distanz lässt sich korrigieren und kalibriert die Schrittlänge für spätere Läufe. Export: Zeitachse der Läufe, Herzfrequenz und Roh-PPG als CSV. Alle Schritte zählen weiter im Schrittzähler. Der Bildschirm bleibt während einer Session an. Dabei gefunden und behoben: Nach dem Laufen wurden keine Gehschritte mehr gezählt ([Schrittzähler](algorithmen/schrittzaehler.md#änderung-19112026-schwelle-sinkt-nach-dem-laufen-wieder)).
+
+**Warum:** Laufen wird an der Flugphase erkannt: Pro Laufschritt fällt die gesamte Beschleunigung unter 3 m/s², beim Gehen nie. Die Distanz kommt aus Schritten × Schrittlänge, weil das Earable keine Position kennt. Verworfen: GPS des Handys (Berechtigung, neue Abhängigkeit, geht nicht drinnen oder auf dem Laufband) und ein Hintergrunddienst (viel nativer Code). Die Herzfrequenz nutzt den vorhandenen Filter der Heart-Tracker-App, aber mit der 100-Hz-Beschleunigung als Bewegungsreferenz, weil 50 Hz die Sprunghöhe unbrauchbar machen würden.
+
+**Ergebnis:** Eine Aufnahme mit Laufen, eine Person, OpenEarable 2.0 links, 100 Hz, 18.11.2026, ohne Referenz. 96 % von 89 Laufschritten hatten eine Flugphase, keiner von 46 Gehschritten. Laufen erkannt etwa 1 s nach Beginn und 1,5 s nach dem letzten Laufschritt beendet. 18 neue Tests (Tracker, Controller, Oberfläche bei 320 und 390 px, PPG-Konfiguration), alle 240 Tests bestehen.
+
+**Offen:**
+
+- Distanz, Pace und Herzfrequenz sind ungeprüft. Nötig sind Läufe auf bekannter Strecke mit Brustgurt, mehrere Personen und Tempi.
+- Herzfrequenz beim Laufen: Der Filter verwirft Fenster mit starker Bewegung, und die Kadenz liegt im Pulsbereich. Mit Lücken und Artefakten ist zu rechnen.
+- Die Schwelle 3 m/s² stammt aus einer Aufnahme einer Person.
+
 ## 2026-11-19: Hinsetzen nach dem Gehen zählt nicht mehr als Schritt
 
 **Was:** Der Schrittzähler prüft die Form jedes Peaks. Lag das Signal davor länger als eine Kadenz unter seiner langsamen Grundlinie (ohne bekannte Kadenz: 0,75 s), wird der Peak ignoriert. Details in [algorithmen/schrittzaehler.md](algorithmen/schrittzaehler.md#änderung-19112026-hinsetzen-nach-dem-gehen).

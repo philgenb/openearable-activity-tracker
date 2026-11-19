@@ -137,6 +137,8 @@ void main() {
       expect(find.text('TODAY’S STEPS'), findsOneWidget);
       expect(find.text('Study mode'), findsOneWidget);
       await preview(tester, 'overview-$width', key);
+      // The running card sits above the exercises; small screens scroll.
+      await tester.scrollUntilVisible(find.text('Squats'), 200);
       await tester.tap(find.text('Squats').first);
       await tester.pumpAndSettle();
       expect(find.textContaining('Counting repetitions'), findsOneWidget);

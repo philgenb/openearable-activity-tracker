@@ -212,7 +212,18 @@ class _StepDetector {
   /// step at 0.8 Hz (0.63 s dip); sitting down dipped for 0.82 s.
   static const _maxDipWithoutCadence = 0.75;
 
-  double _baseline = 0, _previous = 0, _slope = 0, _trough = 0, _amplitude = 2;
+  /// Start value of the adaptive peak amplitude (m/s²).
+  static const _initialAmplitude = 2.0;
+
+  /// Without an accepted peak for this long, the adaptive amplitude relaxes
+  /// towards [_initialAmplitude] with time constant [_amplitudeDecayTau]. It
+  /// is only updated by accepted peaks, so after running (large peaks) the
+  /// threshold otherwise stayed above every walking peak.
+  static const _amplitudeHold = 1.0;
+  static const _amplitudeDecayTau = 2.0;
+
+  double _baseline = 0, _previous = 0, _slope = 0, _trough = 0;
+  double _amplitude = _initialAmplitude;
   double _lastPeak = -100;
   double _dipBaseline = 0, _dipStart = 0, _dipLength = 0;
   bool _inDip = false;
@@ -221,7 +232,7 @@ class _StepDetector {
   bool _confirmedBout = false, _outlierSeen = false;
   void reset() {
     _baseline = _previous = _slope = _trough = 0;
-    _amplitude = 2;
+    _amplitude = _initialAmplitude;
     _lastPeak = -100;
     _dipBaseline = _dipStart = _dipLength = 0;
     _inDip = false;
@@ -288,6 +299,10 @@ class _StepDetector {
     _baseline += dt / (_highPassTau + dt) * (value - _baseline);
     final signal = value - _baseline;
     final dip = _updateDip(time, value, dt);
+    if (time - _lastPeak > _amplitudeHold && _amplitude > _initialAmplitude) {
+      _amplitude +=
+          dt / (_amplitudeDecayTau + dt) * (_initialAmplitude - _amplitude);
+    }
     _trough = math.min(_trough, signal);
     final slope = signal - _previous;
     var count = 0;

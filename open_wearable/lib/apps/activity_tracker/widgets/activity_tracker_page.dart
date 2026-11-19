@@ -7,6 +7,7 @@ import 'package:open_wearable/apps/widgets/app_compatibility.dart';
 import 'package:provider/provider.dart';
 import '../models/activity_models.dart';
 import '../view_models/activity_tracker_controller.dart';
+import 'activity_run_pages.dart';
 import 'activity_session_pages.dart';
 import 'activity_widgets.dart';
 
@@ -217,6 +218,12 @@ class _ActivityTrackerPageState extends State<ActivityTrackerPage> {
                     ],
                   ),
                 ),
+              if (c.runNotice != null && c.activeRun == null)
+                ActivityCard(
+                  onTap: c.dismissRunNotice,
+                  child: ActivityNotice('Running', c.runNotice!),
+                ),
+              ActivityRunCard(controller: c),
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 3),
                 child: Row(
@@ -259,7 +266,9 @@ class _ActivityTrackerPageState extends State<ActivityTrackerPage> {
                 ],
               ),
               ActivityCard(
-                onTap: c.canCount && c.mode == ActivityKind.steps
+                onTap: c.canCount &&
+                        c.mode == ActivityKind.steps &&
+                        c.activeRun == null
                     ? () {
                         c.startExercise(ActivityKind.jumps);
                         _openExercise(context, c);
@@ -331,7 +340,7 @@ class _ActivityTrackerPageState extends State<ActivityTrackerPage> {
                 ),
               ),
               const ActivityCaption(
-                'Tracking continues between screens while the app is in the foreground. Keep the app open during measurement.',
+                'Tracking continues between screens while the app is in the foreground. The screen stays on during a session; keep the app open during measurement.',
               ),
             ],
           );
@@ -515,7 +524,7 @@ class _ActivityTrackerPageState extends State<ActivityTrackerPage> {
     String detail,
   ) =>
       ActivityCard(
-        onTap: c.canCount && c.mode == ActivityKind.steps
+        onTap: c.canCount && c.mode == ActivityKind.steps && c.activeRun == null
             ? () {
                 c.startExercise(kind);
                 _openExercise(context, c);

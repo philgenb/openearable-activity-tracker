@@ -19,6 +19,7 @@ Stand: 19.11.2026. Code: [`activity_engine.dart`](../../open_wearable/lib/apps/a
 | Tiefpass | 55 ms (≈ 2,9 Hz) | Glättung der vertikalen Beschleunigung |
 | Hochpass | 0,32 s (0,5 Hz) | entfernt langsame Kopf- und Haltungsbewegungen |
 | Mindesthöhe | max(0,65 m/s², 28 % Amplitude) | adaptive Schwelle |
+| Amplitude ohne Peak | nach 1,0 s Richtung 2 m/s², Zeitkonstante 2,0 s | Schwelle sinkt nach großen Peaks wieder |
 | Mindest-Prominenz | 1,1 m/s² | Peak über letztem Tal |
 | Schrittabstand | 0,28–1,5 s | plausible Kadenz |
 | Kadenz | Median der letzten 4 Abstände | Referenz für die Regelmäßigkeit |
@@ -105,6 +106,16 @@ Abbildungen: [Laufen](../figures/step_replay_run.png), [Gehen und Hinsetzen](../
 - Nur ein einziges Beispiel für Hinsetzen nach dem Gehen, eine Person, ein Stuhl. Die Schwelle 1,0 × Kadenz liegt mittig zwischen 0,70 und 1,39, ist aber nicht an mehreren Personen geprüft.
 - In der Aufnahme mit Hinsetzen und Aufstehen zählt das Replay jetzt 1 Schritt weniger. Abgelehnt wurden nur Peaks beim Hinsetzen und Aufstehen (Mulde 0,97 s), kein Schritt. Die Änderung verschiebt aber, welche Peaks die ersten 3 regelmäßigen Peaks beim Losgehen bilden: Jetzt beginnt die Kette mit einem schwachen Peak direkt nach dem Aufstehen, der erste echte Schritt passt nicht in diesen Takt und geht verloren. Ob vorher 11 oder jetzt 10 richtig ist, lässt sich ohne Referenz nicht sagen. Die Schwäche beim Start einer Gehphase bestand schon vorher.
 - Sehr langsames Gehen unter etwa 0,7 Schritten/s mit symmetrischen Schritten hat Mulden über 0,75 s. Die ersten Peaks einer solchen Gehphase würden abgelehnt, solange noch keine Kadenz bekannt ist.
+
+## Änderung 19.11.2026: Schwelle sinkt nach dem Laufen wieder
+
+**Problem:** Beim Bau der Laufen-Funktion fiel auf, dass nach dem Laufen gar keine Gehschritte mehr gezählt wurden. Im synthetischen Test blieben es nach 50 s Gehen 741 Schritte, genauso viele wie vor dem Gehen.
+
+**Ursache:** Die Mindesthöhe eines Peaks ist 28 % der laufenden Amplitude. Diese Amplitude wird nur bei akzeptierten Peaks nachgeführt. Nach dem Laufen ist sie hoch, die Schwelle liegt über den kleineren Gehpeaks, und weil kein Peak mehr akzeptiert wird, sinkt sie nie wieder.
+
+**Lösung:** Wurde 1,0 s lang kein Peak akzeptiert, nähert sich die Amplitude mit einer Zeitkonstante von 2,0 s wieder dem Startwert 2 m/s². Nur nach unten, kleinere Amplituden bleiben unverändert.
+
+**Ergebnis:** Replay der 3 Aufnahmen vom 18.11.2026 (eine Person, 100 Hz, keine Referenz): Gehen und Laufen 135 → 136 Schritte (ein zusätzlicher Schritt beim Loslaufen bei 15,7 s, Laufbeginn etwa 15,5 s), die beiden Aufnahmen mit Hinsetzen unverändert. Alle Tests bestehen. Die Schritte beim Abbremsen vom Laufen zum Gehen (50–54 s) fehlen weiterhin. Dort ändert sich die Kadenz schneller, als die Regelmäßigkeitsprüfung folgt.
 
 ## Bekannte Grenzen
 

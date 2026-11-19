@@ -1,6 +1,8 @@
 import 'dart:math' as math;
+import 'run_tracker.dart';
 
-/// Core activities selected by the user. No automatic activity classifier.
+/// Engine modes selected by the user. Running is not a mode: steps keep
+/// counting during a run, and [RunTracker] classifies them on top.
 enum ActivityKind {
   steps('Steps'),
   squats('Squats'),
@@ -36,6 +38,32 @@ class MotionSample {
   final double seconds;
   final MotionVector acceleration;
   final MotionVector? gyroscope;
+}
+
+/// Raw optical (PPG) sample in sensor seconds, kept for export.
+class OpticalSample {
+  const OpticalSample(
+    this.seconds, {
+    required this.red,
+    required this.ir,
+    required this.green,
+    required this.ambient,
+  });
+  final double seconds, red, ir, green, ambient;
+}
+
+/// Heart-rate estimate from the PPG filter, about once per second.
+/// [bpm] is null when the filter rejected the window.
+class HeartRateSample {
+  const HeartRateSample(this.seconds, this.bpm, this.quality);
+  final double seconds;
+  final double? bpm;
+
+  /// `good`, `fair`, `bad` or `unavailable`.
+  final String quality;
+
+  /// Only estimates the filter rated at least fair are used for statistics.
+  bool get usable => bpm != null && (quality == 'good' || quality == 'fair');
 }
 
 /// Flight-time estimate. A null height explicitly marks an unusable attempt.
@@ -134,6 +162,186 @@ class ValidationTrial {
       );
 }
 
+/// A recorded run. Distance is estimated from steps × step length because
+/// the earable has no position sensor; the user can correct it.
+class RunRecord {
+  RunRecord({
+    required this.id,
+    required this.startedAt,
+    required this.automatic,
+    this.endedAt,
+    this.endReason,
+    this.runStepLengthM = defaultRunStepLengthM,
+    this.walkStepLengthM = defaultWalkStepLengthM,
+    this.editedDistanceM,
+    this.interrupted = false,
+    List<RunBin>? bins,
+  }) : bins = bins ?? [];
+
+  /// Typical recreational running step at ~10 km/h and ~165 steps/min.
+  static const defaultRunStepLengthM = 1.0;
+
+  /// Typical walking step of an adult.
+  static const defaultWalkStepLengthM = 0.7;
+
+  final String id;
+
+  /// Wall-clock time of the first running bin (backdated for auto starts).
+  DateTime startedAt;
+  DateTime? endedAt;
+  final bool automatic;
+
+  /// `manual`, `auto` (4 min without running) or `session` (session ended).
+  String? endReason;
+
+  /// Step lengths used for the distance estimate of this run.
+  final double runStepLengthM, walkStepLengthM;
+
+  /// User-corrected distance; overrides the estimate when set.
+  double? editedDistanceM;
+  bool interrupted;
+
+  /// Timeline from the first to the last running bin once the run ended.
+  List<RunBin> bins;
+
+  RunStats get stats => RunStats.of(
+        bins,
+        runStepLengthM: runStepLengthM,
+        walkStepLengthM: walkStepLengthM,
+        editedDistanceM: editedDistanceM,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'startedAt': startedAt.toIso8601String(),
+        'endedAt': endedAt?.toIso8601String(),
+        'automatic': automatic,
+        'endReason': endReason,
+        'runStepLengthM': runStepLengthM,
+        'walkStepLengthM': walkStepLengthM,
+        'editedDistanceM': editedDistanceM,
+        'interrupted': interrupted,
+        'bins': bins.map((b) => b.toJson()).toList(),
+      };
+
+  factory RunRecord.fromJson(Map<String, dynamic> j) => RunRecord(
+        id: j['id'],
+        startedAt: DateTime.parse(j['startedAt']),
+        endedAt: j['endedAt'] == null ? null : DateTime.parse(j['endedAt']),
+        automatic: j['automatic'] ?? false,
+        endReason: j['endReason'],
+        runStepLengthM:
+            (j['runStepLengthM'] as num?)?.toDouble() ?? defaultRunStepLengthM,
+        walkStepLengthM: (j['walkStepLengthM'] as num?)?.toDouble() ??
+            defaultWalkStepLengthM,
+        editedDistanceM: (j['editedDistanceM'] as num?)?.toDouble(),
+        interrupted: j['interrupted'] ?? false,
+        bins: (j['bins'] as List? ?? [])
+            .map((e) => RunBin.fromJson(e as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+/// One point of the run charts, per timeline bin.
+class RunPoint {
+  const RunPoint({
+    required this.offsetSeconds,
+    required this.running,
+    this.cadenceSpm,
+    this.paceSecondsPerKm,
+    this.heartRateBpm,
+  });
+  final double offsetSeconds;
+  final bool running;
+  final double? cadenceSpm, paceSecondsPerKm, heartRateBpm;
+}
+
+/// Averages and chart series of a run.
+class RunStats {
+  const RunStats({
+    required this.seconds,
+    required this.runningSeconds,
+    required this.steps,
+    required this.runningSteps,
+    required this.estimatedDistanceM,
+    required this.distanceM,
+    required this.points,
+    this.cadenceSpm,
+    this.paceSecondsPerKm,
+    this.heartRateBpm,
+    this.maxHeartRateBpm,
+  });
+
+  factory RunStats.of(
+    List<RunBin> bins, {
+    required double runStepLengthM,
+    required double walkStepLengthM,
+    double? editedDistanceM,
+  }) {
+    double binDistance(RunBin b) =>
+        b.runningSteps * runStepLengthM + b.walkingSteps * walkStepLengthM;
+    final seconds = bins.fold<double>(0, (n, b) => n + b.seconds);
+    final runningSeconds = bins.fold<double>(0, (n, b) => n + b.runningSeconds);
+    final steps = bins.fold<int>(0, (n, b) => n + b.steps);
+    final runningSteps = bins.fold<int>(0, (n, b) => n + b.runningSteps);
+    final estimated = bins.fold<double>(0, (n, b) => n + binDistance(b));
+    final distance = editedDistanceM ?? estimated;
+    // A corrected distance rescales every bin, so charts stay consistent.
+    final scale = estimated > 0 ? distance / estimated : 1.0;
+    final hrBins = bins.where((b) => b.heartRateBpm != null).toList();
+    final hrSeconds = hrBins.fold<double>(0, (n, b) => n + b.seconds);
+    return RunStats(
+      seconds: seconds,
+      runningSeconds: runningSeconds,
+      steps: steps,
+      runningSteps: runningSteps,
+      estimatedDistanceM: estimated,
+      distanceM: distance,
+      cadenceSpm:
+          runningSeconds > 0 ? runningSteps / runningSeconds * 60 : null,
+      paceSecondsPerKm: distance > 0 ? seconds / (distance / 1000) : null,
+      heartRateBpm: hrSeconds > 0
+          ? hrBins.fold<double>(
+                0,
+                (n, b) => n + b.heartRateBpm! * b.seconds,
+              ) /
+              hrSeconds
+          : null,
+      maxHeartRateBpm: hrBins.isEmpty
+          ? null
+          : hrBins.map((b) => b.maxHeartRateBpm!).reduce(math.max),
+      points: [
+        for (final b in bins)
+          RunPoint(
+            offsetSeconds: b.offsetSeconds,
+            running: b.isRunning,
+            cadenceSpm: b.seconds > 0 ? b.steps / b.seconds * 60 : null,
+            paceSecondsPerKm: binDistance(b) > 0
+                ? b.seconds / (binDistance(b) * scale / 1000)
+                : null,
+            heartRateBpm: b.heartRateBpm,
+          ),
+      ],
+    );
+  }
+
+  /// Covered time from the first to the last running moment.
+  final double seconds;
+
+  /// Time classified as running; [seconds] also includes walking in between.
+  final double runningSeconds;
+  final int steps, runningSteps;
+  final double estimatedDistanceM, distanceM;
+
+  /// Running steps per minute of running time.
+  final double? cadenceSpm;
+
+  /// Average pace over [seconds] and [distanceM].
+  final double? paceSecondsPerKm;
+  final double? heartRateBpm, maxHeartRateBpm;
+  final List<RunPoint> points;
+}
+
 /// Persisted session, including interrupted sessions recovered after restart.
 class ActivitySession {
   ActivitySession({
@@ -147,9 +355,11 @@ class ActivitySession {
     List<ExerciseSet>? sets,
     List<JumpAttempt>? jumps,
     List<ValidationTrial>? trials,
+    List<RunRecord>? runs,
   })  : sets = sets ?? [],
         jumps = jumps ?? [],
-        trials = trials ?? [];
+        trials = trials ?? [],
+        runs = runs ?? [];
   final String id, deviceName;
   final Map<String, double> calibration;
   final DateTime startedAt;
@@ -159,6 +369,7 @@ class ActivitySession {
   final List<ExerciseSet> sets;
   final List<JumpAttempt> jumps;
   final List<ValidationTrial> trials;
+  final List<RunRecord> runs;
   int get repetitions => sets.fold(0, (n, s) => n + s.repetitions);
   double? get bestHeightCm => jumps
       .map((j) => j.heightCm)
@@ -175,6 +386,7 @@ class ActivitySession {
         'sets': sets.map((s) => s.toJson()).toList(),
         'jumps': jumps.map((s) => s.toJson()).toList(),
         'trials': trials.map((s) => s.toJson()).toList(),
+        'runs': runs.map((r) => r.toJson()).toList(),
       };
   factory ActivitySession.fromJson(Map<String, dynamic> j) => ActivitySession(
         id: j['id'],
@@ -190,6 +402,9 @@ class ActivitySession {
             (j['jumps'] as List).map((e) => JumpAttempt.fromJson(e)).toList(),
         trials: (j['trials'] as List? ?? [])
             .map((e) => ValidationTrial.fromJson(e))
+            .toList(),
+        runs: (j['runs'] as List? ?? [])
+            .map((e) => RunRecord.fromJson(e as Map<String, dynamic>))
             .toList(),
       );
 }

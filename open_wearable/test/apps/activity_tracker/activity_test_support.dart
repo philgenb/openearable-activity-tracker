@@ -40,6 +40,8 @@ class MemoryActivityStorage extends ActivityStorage {
 class ReplayActivitySource implements ActivitySensorSource {
   final data = StreamController<MotionSample>.broadcast(sync: true);
   final status = StreamController<String?>.broadcast(sync: true);
+  final opticalData = StreamController<OpticalSample>.broadcast(sync: true);
+  final heartRateData = StreamController<HeartRateSample>.broadcast(sync: true);
   double time = 0;
   bool closed = false;
   @override
@@ -48,6 +50,10 @@ class ReplayActivitySource implements ActivitySensorSource {
   Stream<MotionSample> get samples => data.stream;
   @override
   Stream<String?> get interruptions => status.stream;
+  @override
+  Stream<OpticalSample> get optical => opticalData.stream;
+  @override
+  Stream<HeartRateSample> get heartRate => heartRateData.stream;
   @override
   Future<void> open(String deviceId) async {
     closed = false;
@@ -69,6 +75,25 @@ class ReplayActivitySource implements ActivitySensorSource {
     );
   }
 
+  /// Running steps: like [walk] but faster, with a near-free-fall sample in
+  /// every stride (the feature the run classifier looks for).
+  void run(double seconds) {
+    const hz = 2.8;
+    for (var i = 0; i < seconds * 100; i++) {
+      // Phase follows the source clock, so consecutive calls are seamless.
+      final t = time + 0.01;
+      final phase = (t * hz) % 1;
+      emit(
+        phase > 0.6 && phase < 0.68
+            ? 1.0
+            : 9.80665 + 6 * math.sin(2 * math.pi * hz * t),
+      );
+    }
+  }
+
+  void heartRateAt(double bpm, {String quality = 'good'}) =>
+      heartRateData.add(HeartRateSample(time, bpm, quality));
+
   void still([int samples = 200]) {
     for (var i = 0; i < samples; i++) {
       emit(9.80665);
@@ -86,6 +111,8 @@ class ReplayActivitySource implements ActivitySensorSource {
   void dispose() {
     data.close();
     status.close();
+    opticalData.close();
+    heartRateData.close();
   }
 }
 

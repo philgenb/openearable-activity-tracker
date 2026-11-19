@@ -22,20 +22,36 @@ phone screens on the core page of the [approved Figma file](https://www.figma.co
    active session; leaving readiness without starting releases its sensors.
    The app tile also opens without a connected wearable, so history and an
    interrupted session remain accessible offline.
+7. Running is started from the overview card, or automatically after 2 minutes
+   of continuous running (backdated to the start of the running). It stops
+   manually or after 4 minutes without running. Walking before the first and
+   after the last running step is trimmed; walking in between counts. Steps
+   keep counting during a run. Exercise sets are disabled while a run is
+   active. The run summary shows time, running time, distance, pace, cadence,
+   heart rate and charts; the estimated distance can be corrected there.
 
-There is no ML, automatic exercise selection, walking/running/stairs classifier
-or microphone processing in this implementation. The user selects the exercise.
+There is no ML, automatic exercise selection, stairs classifier or microphone
+processing in this implementation. The user selects exercises; only running is
+recognised automatically.
 
 **Execution boundary:** tracking is continuous while the application is in the
-foreground. Background/lock-screen operation is not implemented as a platform
+foreground. The screen is kept awake during a session (`wakelock_plus`) and
+returns to the global "keep app in foreground" setting when it ends. Background/lock-screen operation is not implemented as a platform
 service. Counting explicitly pauses on backgrounding; returning requires fresh
 calibration. The host does not shut down IMU sensors for an active session.
 
 ## Architecture
 
+- `models/run_tracker.dart`: pure Dart running classification, automatic
+  start/stop and the 5 s run timeline. `RunRecord`/`RunStats` in
+  `models/activity_models.dart` derive distance, pace, cadence and heart rate.
 - `models/activity_engine.dart`: pure Dart, causal algorithms, independent of
   Flutter/BLE/UI. Inputs use m/s², rad/s and sensor seconds.
-- `services/activity_sensor_source.dart`: verifies units, converts timestamps
+- `services/activity_sensor_source.dart`: optionally streams the PPG sensor at
+  ~50 Hz and runs the Heart Tracker's `PpgFilter` with this source's 100 Hz
+  acceleration as motion reference (the IMU rate is never lowered). Heart rate
+  is optional; a missing PPG sensor does not affect motion tracking.
+  It also verifies units, converts timestamps
   using each sensor's exponent (OE2 uses microseconds), joins batched IMU streams
   by timestamp, selects a streaming rate near 100 Hz and reconnects by device ID.
   Shared configuration handles are applied once. Existing recording flags and
@@ -87,7 +103,17 @@ a low-acceleration flight interval and landing confirmation. Similar take-off
 and landing posture is assumed. It estimates ballistic flight height, not
 absolute head displacement. Samples slower than 40 Hz, ambiguous landings and
 clipped impacts produce an unavailable height. The ±2 g clipping heuristic is
-conservative for the OE2 compact format. Walking/running is not classified.
+conservative for the OE2 compact format.
+
+Running is recognised per step: a step counts as running if the total
+acceleration fell below 3 m/s² (flight phase) since the previous step. The
+person is running when at least 4 steps in the last 6 s include ≥ 60 % running
+steps and the last step is at most 1.5 s old. Distance is running steps × 1.0 m
+plus walking steps × 0.7 m, times a personal factor learnt from user
+corrections (0.5–2.0). Heart rate uses only estimates rated fair or good; the
+PPG filter rejects windows with strong motion, so gaps while running are
+expected, and cadence lies in the heart-rate band. Distance, pace and heart rate
+are unvalidated. Details: `docs/algorithmen/laufen.md` in the repository root.
 
 Synthetic replay tests verify implementation behavior, **not real-world
 accuracy**. No earable hardware or participant dataset was available during
@@ -114,7 +140,10 @@ height estimates stay missing; report valid-height coverage alongside height
 error. Export includes trial identities, result labels and capture times.
 Automatic exercise-classification accuracy is outside this manual-mode scope.
 
-Each session export contains metadata JSON, reference-trials CSV and raw IMU
+Each session export contains metadata JSON (including runs and their 5 s
+timeline), a run timeline CSV (`_runs.csv`) when runs exist, heart-rate and raw
+PPG CSVs (`_heart_rate.csv`, `_ppg.csv`) when the wearable streamed PPG,
+reference-trials CSV and raw IMU
 CSV with sensor timestamps, SI values, mode, pause/calibration status and event
 deltas. Metadata includes the starting gravity calibration, and the raw trace
 includes a bounded readiness pre-roll. Keep the exported JSON next to its CSV
@@ -124,6 +153,8 @@ Replay the same live algorithms with:
 ```sh
 dart run tool/replay_activity_trace.dart /path/to/session.csv
 ```
+
+The replay output also lists automatically detected runs (`automaticRuns`).
 
 Validation commands:
 

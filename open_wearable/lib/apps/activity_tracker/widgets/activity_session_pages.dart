@@ -4,6 +4,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:open_wearable/widgets/common/app_section_card.dart';
 import '../models/activity_models.dart';
 import '../view_models/activity_tracker_controller.dart';
+import 'activity_run_pages.dart';
 import 'activity_widgets.dart';
 
 /// Stored workouts and the currently running session.
@@ -41,7 +42,8 @@ class ActivitySessionsPage extends StatelessWidget {
                           ),
                           const SizedBox(height: 5),
                           ActivityCaption(
-                            '${s.steps} steps · ${s.repetitions} reps · ${s.jumps.length} jumps',
+                            '${s.steps} steps · ${s.repetitions} reps · ${s.jumps.length} jumps'
+                            '${s.runs.isEmpty ? '' : ' · ${s.runs.length} ${s.runs.length == 1 ? 'run' : 'runs'}'}',
                           ),
                           if (s.endedAt == null || s.interrupted)
                             ActivityCaption(
@@ -147,6 +149,7 @@ class ActivitySummaryPage extends StatelessWidget {
                   ),
                 ],
               ),
+              if (session.runs.isNotEmpty) ActivityRunList(session: session),
               AppSectionCard(
                 title: 'Your workout',
                 child: session.sets.isEmpty

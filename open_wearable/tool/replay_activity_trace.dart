@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:open_wearable/apps/activity_tracker/models/activity_engine.dart';
 import 'package:open_wearable/apps/activity_tracker/models/activity_models.dart';
+import 'package:open_wearable/apps/activity_tracker/models/run_tracker.dart';
 
 /// Replays exported numeric IMU CSV files through the exact live algorithms.
 /// Run: dart run tool/replay_activity_trace.dart path/to/session.csv [...]
@@ -29,6 +30,28 @@ Future<void> main(List<String> arguments) async {
       }
     }
     final counts = <String, int>{};
+    final runTracker = RunTracker();
+    final runs = <Map<String, dynamic>>[];
+    void endRun(String reason) {
+      final bins = runTracker.stop();
+      if (bins.isEmpty) return;
+      final stats = RunRecord(
+        id: '${runs.length + 1}',
+        startedAt: DateTime(0),
+        automatic: true,
+        bins: bins,
+      ).stats;
+      runs.add({
+        'endReason': reason,
+        'seconds': stats.seconds,
+        'runningSeconds': stats.runningSeconds,
+        'steps': stats.steps,
+        'runningSteps': stats.runningSteps,
+        'cadenceSpm': stats.cadenceSpm,
+        'estimatedDistanceM': stats.estimatedDistanceM,
+      });
+    }
+
     final jumps = <Map<String, dynamic>>[];
     var steps = 0, samples = 0;
     var wasPaused = false;
@@ -87,6 +110,22 @@ Future<void> main(List<String> arguments) async {
         // Pre-roll calibrates the replay but is outside the recorded session.
         if (values['calibrated'] != 'true') continue;
         steps += update.steps;
+        if (kind == ActivityKind.steps) {
+          final sample = MotionSample(
+            number('sensor_seconds'),
+            MotionVector(
+              number('ax_m_s2'),
+              number('ay_m_s2'),
+              number('az_m_s2'),
+            ),
+          );
+          final event = runTracker.addSample(
+            sample.seconds,
+            sample.acceleration.length,
+          );
+          runTracker.addSteps(sample.seconds, update.steps);
+          if (event == RunEvent.autoStopped) endRun('auto');
+        }
         counts.update(
           kind.name,
           (n) => n + update.repetitions,
@@ -94,6 +133,7 @@ Future<void> main(List<String> arguments) async {
         );
         if (update.jump != null) jumps.add(update.jump!.toJson());
       }
+      endRun('end of trace');
       results.add({
         'file': path,
         'algorithmVersion': 'heuristic-1',
@@ -101,6 +141,7 @@ Future<void> main(List<String> arguments) async {
         'calibratedAtEnd': engine.calibrated,
         'samples': samples,
         'steps': steps,
+        'automaticRuns': runs,
         'repetitionsByMode': counts,
         'jumps': jumps,
       });

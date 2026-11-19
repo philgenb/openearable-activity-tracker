@@ -145,6 +145,47 @@ void main() {
     }
     expect(r.steps, 0);
   });
+  for (final pause in [0.2, 0.3]) {
+    test('sitting down $pause s after walking adds no steps', () {
+      // Shape taken from a real ear-worn recording: ~0.85 s of lowering
+      // (-2.2 m/s²), then ~0.75 s of braking on the chair (+1.8 m/s²).
+      // With a short pause (e.g. turning to the chair) the chair peak lands
+      // near 3× the cadence, so without a shape check it is bridged as 3
+      // steps.
+      final r = _Replay()..still();
+      const hz = 1.7;
+      for (var i = 0; i < 12 / hz * 100; i++) {
+        r.sample(
+          ActivityEngine.gravity + 2.8 * math.sin(2 * math.pi * hz * i / 100),
+        );
+      }
+      r.still(pause);
+      for (var i = 0; i < 85; i++) {
+        r.sample(ActivityEngine.gravity - 2.2 * math.sin(math.pi * i / 85));
+      }
+      for (var i = 0; i < 75; i++) {
+        r.sample(ActivityEngine.gravity + 1.8 * math.sin(math.pi * i / 75));
+      }
+      r.still(1.5);
+      expect(r.steps, 12);
+    });
+  }
+  test('asymmetric steps with long dips still count', () {
+    // Real steps dipped for up to 70 % of the step interval; keep them.
+    final r = _Replay()..still();
+    const hz = 1.7, period = 1 / hz, up = 0.3 * period;
+    for (var i = 0; i < 20 * period * 100; i++) {
+      final phase = (i / 100) % period;
+      r.sample(
+        ActivityEngine.gravity +
+            (phase < up
+                ? 2.8 * math.sin(math.pi * phase / up)
+                : -1.2 * math.sin(math.pi * (phase - up) / (period - up))),
+      );
+    }
+    r.still(0.4);
+    expect(r.steps, 20);
+  });
   test('fast tilting still suppresses step peaks', () {
     final r = _Replay()..still();
     for (var i = 0; i < 1000; i++) {
