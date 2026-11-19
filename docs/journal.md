@@ -2,6 +2,21 @@
 
 Neueste Einträge oben. Format siehe [README](README.md#journal-eintrag).
 
+## 2026-11-19: Hinsetzen nach dem Gehen zählt nicht mehr als Schritt
+
+**Was:** Der Schrittzähler prüft die Form jedes Peaks. Lag das Signal davor länger als eine Kadenz unter seiner langsamen Grundlinie (ohne bekannte Kadenz: 0,75 s), wird der Peak ignoriert. Details in [algorithmen/schrittzaehler.md](algorithmen/schrittzaehler.md#änderung-19112026-hinsetzen-nach-dem-gehen).
+
+**Warum:** Beim Testen zählte Hinsetzen nach dem Gehen als 2 Schritte. Das Hinsetzen erzeugt einen schrittähnlichen Peak, und das Überbrücken vom 08.11. zählte ihn als 2 Schritte, weil er etwa beim 2-Fachen der Kadenz kam. Die Absenkphase davor dauert beim Hinsetzen aber etwa doppelt so lang wie bei einem Schritt. Verworfen: Überbrückung erst nach dem nächsten Schritt zählen (verwirft echte Schritte, wenn man danach stehen bleibt), Höhenänderung durch doppelte Integration (Drift so groß wie der Effekt), Kopfneigung (trennt nicht).
+
+**Ergebnis:** 3 Aufnahmen einer Person, OpenEarable 2.0 links, 100 Hz, 18.11.2026, ohne Referenzmessung. Echte Schritte: Mulde höchstens 0,40 s bzw. 0,70 Kadenzen (135 Ereignisse), Hinsetzen: 0,82 s bzw. 1,39 Kadenzen (1 Ereignis). Replay vorher → nachher: Gehen und Hinsetzen 11 → 9 (die 2 beim Hinsetzen fallen weg), Hinsetzen/Aufstehen und Gehen 11 → 10, Gehen und Laufen 135 → 135. Abbildungen unter `figures/step_replay_*.png`. 3 neue synthetische Tests, alle 80 Activity-Tracker-Tests und 222 Tests insgesamt bestehen. Rohdaten bleiben lokal.
+
+**Offen:**
+
+- Nur ein Beispiel für Hinsetzen nach dem Gehen. Mehr Aufnahmen mit gezählten Schritten, mehreren Personen, Stühlen und Tempi.
+- Der eine Schritt weniger bei Hinsetzen/Aufstehen kommt vom Start der Gehphase (3 regelmäßige Peaks), nicht von einem abgelehnten Schritt. Ob 10 oder 11 stimmt, ist ohne Referenz offen.
+- Barometer als zweites Signal für Hinsetzen und Aufstehen prüfen. In den Aufnahmen war es nicht aktiv.
+- Das Skript für Replay und Abbildungen liegt noch nicht im Repo.
+
 ## 2026-11-10: Push-up-Erkennung leicht empfindlicher eingestellt
 
 Absenkschwelle 0,020 → 0,019 m/s und Rückkehrbeginn 0,015 → 0,013 m/s.

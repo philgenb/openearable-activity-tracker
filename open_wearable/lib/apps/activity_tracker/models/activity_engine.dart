@@ -198,8 +198,24 @@ class _StepDetector {
   /// Number of recent single-step intervals that form the cadence estimate.
   static const _cadenceWindow = 4;
 
+  /// High-pass time constant (~0.1 Hz) for measuring dip length only. The
+  /// 0.5 Hz step band would split a ~1 s dip, while no high-pass at all lets
+  /// gravity error from a tilted head pass as a long dip.
+  static const _dipHighPassTau = 1.6;
+
+  /// Longest dip before a step peak, relative to the cadence. In ear-worn
+  /// recordings steps dipped for at most 0.70 cadences, sitting down after
+  /// walking for 1.39 (lowering the whole body takes ~0.8 s).
+  static const _maxDipPerCadence = 1.0;
+
+  /// Absolute dip limit while no cadence is known yet. Covers a symmetric
+  /// step at 0.8 Hz (0.63 s dip); sitting down dipped for 0.82 s.
+  static const _maxDipWithoutCadence = 0.75;
+
   double _baseline = 0, _previous = 0, _slope = 0, _trough = 0, _amplitude = 2;
   double _lastPeak = -100;
+  double _dipBaseline = 0, _dipStart = 0, _dipLength = 0;
+  bool _inDip = false;
   final _intervals = <double>[];
   int _pending = 0;
   bool _confirmedBout = false, _outlierSeen = false;
@@ -207,10 +223,31 @@ class _StepDetector {
     _baseline = _previous = _slope = _trough = 0;
     _amplitude = 2;
     _lastPeak = -100;
+    _dipBaseline = _dipStart = _dipLength = 0;
+    _inDip = false;
     _intervals.clear();
     _pending = 0;
     _confirmedBout = _outlierSeen = false;
   }
+
+  /// Tracks how long the signal stayed below its slow baseline before the
+  /// current peak. Sitting down is a long lowering phase followed by a brake
+  /// peak; a step dips only briefly.
+  double _updateDip(double time, double value, double dt) {
+    _dipBaseline += dt / (_dipHighPassTau + dt) * (value - _dipBaseline);
+    final below = value < _dipBaseline;
+    if (below && !_inDip) {
+      _inDip = true;
+      _dipStart = time;
+    } else if (!below && _inDip) {
+      _inDip = false;
+      _dipLength = time - _dipStart;
+    }
+    return _inDip ? time - _dipStart : _dipLength;
+  }
+
+  double get _maxDip =>
+      _cadence == 0 ? _maxDipWithoutCadence : _cadence * _maxDipPerCadence;
 
   /// Median of the recent single-step intervals, 0 before the first one.
   /// Unlike the last interval alone, one odd step does not shift it.
@@ -250,14 +287,18 @@ class _StepDetector {
   int add(double time, double value, double tiltRate, double dt) {
     _baseline += dt / (_highPassTau + dt) * (value - _baseline);
     final signal = value - _baseline;
+    final dip = _updateDip(time, value, dt);
     _trough = math.min(_trough, signal);
     final slope = signal - _previous;
     var count = 0;
+    // A rejected long-dip peak is ignored entirely: it neither counts nor
+    // moves the last peak, so it cannot be bridged or break a bout.
     if (_slope > 0 &&
         slope <= 0 &&
         _previous > math.max(0.65, _amplitude * 0.28) &&
         _previous - _trough > 1.1 &&
-        tiltRate < 1.6) {
+        tiltRate < 1.6 &&
+        dip <= _maxDip) {
       final interval = time - _lastPeak;
       if (interval >= 0.28) {
         final steps = _stepsIn(interval);
