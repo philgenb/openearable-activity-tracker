@@ -40,32 +40,6 @@ class MotionSample {
   final MotionVector? gyroscope;
 }
 
-/// Raw optical (PPG) sample in sensor seconds, kept for export.
-class OpticalSample {
-  const OpticalSample(
-    this.seconds, {
-    required this.red,
-    required this.ir,
-    required this.green,
-    required this.ambient,
-  });
-  final double seconds, red, ir, green, ambient;
-}
-
-/// Heart-rate estimate from the PPG filter, about once per second.
-/// [bpm] is null when the filter rejected the window.
-class HeartRateSample {
-  const HeartRateSample(this.seconds, this.bpm, this.quality);
-  final double seconds;
-  final double? bpm;
-
-  /// `good`, `fair`, `bad` or `unavailable`.
-  final String quality;
-
-  /// Only estimates the filter rated at least fair are used for statistics.
-  bool get usable => bpm != null && (quality == 'good' || quality == 'fair');
-}
-
 /// Flight-time estimate. A null height explicitly marks an unusable attempt.
 class JumpAttempt {
   const JumpAttempt({
@@ -168,13 +142,14 @@ class RunRecord {
   RunRecord({
     required this.id,
     required this.startedAt,
-    required this.automatic,
     this.endedAt,
     this.endReason,
     this.runStepLengthM = defaultRunStepLengthM,
     this.walkStepLengthM = defaultWalkStepLengthM,
     this.editedDistanceM,
     this.interrupted = false,
+    this.trimmedStartSeconds = 0,
+    this.trimmedEndSeconds = 0,
     List<RunBin>? bins,
   }) : bins = bins ?? [];
 
@@ -186,12 +161,13 @@ class RunRecord {
 
   final String id;
 
-  /// Wall-clock time of the first running bin (backdated for auto starts).
+  /// Wall-clock time of the first kept bin (after trimming).
   DateTime startedAt;
   DateTime? endedAt;
-  final bool automatic;
 
-  /// `manual`, `auto` (4 min without running) or `session` (session ended).
+  /// `manual` or `session` (session ended). Runs recorded before automatic
+  /// stopping was removed may contain `auto`. Their `automatic` flag is
+  /// ignored when read.
   String? endReason;
 
   /// Step lengths used for the distance estimate of this run.
@@ -204,6 +180,10 @@ class RunRecord {
   /// Timeline from the first to the last running bin once the run ended.
   List<RunBin> bins;
 
+  /// Recorded time removed before the first and after the last running bin
+  /// (walking, standing, starting and stopping the recording).
+  double trimmedStartSeconds, trimmedEndSeconds;
+
   RunStats get stats => RunStats.of(
         bins,
         runStepLengthM: runStepLengthM,
@@ -215,12 +195,13 @@ class RunRecord {
         'id': id,
         'startedAt': startedAt.toIso8601String(),
         'endedAt': endedAt?.toIso8601String(),
-        'automatic': automatic,
         'endReason': endReason,
         'runStepLengthM': runStepLengthM,
         'walkStepLengthM': walkStepLengthM,
         'editedDistanceM': editedDistanceM,
         'interrupted': interrupted,
+        'trimmedStartSeconds': trimmedStartSeconds,
+        'trimmedEndSeconds': trimmedEndSeconds,
         'bins': bins.map((b) => b.toJson()).toList(),
       };
 
@@ -228,7 +209,6 @@ class RunRecord {
         id: j['id'],
         startedAt: DateTime.parse(j['startedAt']),
         endedAt: j['endedAt'] == null ? null : DateTime.parse(j['endedAt']),
-        automatic: j['automatic'] ?? false,
         endReason: j['endReason'],
         runStepLengthM:
             (j['runStepLengthM'] as num?)?.toDouble() ?? defaultRunStepLengthM,
@@ -236,6 +216,9 @@ class RunRecord {
             defaultWalkStepLengthM,
         editedDistanceM: (j['editedDistanceM'] as num?)?.toDouble(),
         interrupted: j['interrupted'] ?? false,
+        trimmedStartSeconds:
+            (j['trimmedStartSeconds'] as num?)?.toDouble() ?? 0,
+        trimmedEndSeconds: (j['trimmedEndSeconds'] as num?)?.toDouble() ?? 0,
         bins: (j['bins'] as List? ?? [])
             .map((e) => RunBin.fromJson(e as Map<String, dynamic>))
             .toList(),
@@ -247,16 +230,24 @@ class RunPoint {
   const RunPoint({
     required this.offsetSeconds,
     required this.running,
+    required this.distanceM,
     this.cadenceSpm,
     this.paceSecondsPerKm,
-    this.heartRateBpm,
   });
   final double offsetSeconds;
   final bool running;
-  final double? cadenceSpm, paceSecondsPerKm, heartRateBpm;
+
+  /// Estimated distance of this bin, after any distance correction.
+  final double distanceM;
+  final double? cadenceSpm, paceSecondsPerKm;
 }
 
-/// Averages and chart series of a run.
+/// Averages, running/walking breakdown and chart series of a run.
+///
+/// Running and walking are split per timeline bin: time the classifier
+/// reported running, steps with a flight phase. Walking time is the rest of
+/// the covered time, so it also contains standing between running stretches.
+/// A corrected distance rescales both parts by the same factor.
 class RunStats {
   const RunStats({
     required this.seconds,
@@ -265,11 +256,18 @@ class RunStats {
     required this.runningSteps,
     required this.estimatedDistanceM,
     required this.distanceM,
+    required this.runningDistanceM,
     required this.points,
-    this.cadenceSpm,
-    this.paceSecondsPerKm,
-    this.heartRateBpm,
-    this.maxHeartRateBpm,
+    this.splits = const [],
+    this.walkBreaks = 0,
+    this.walkBreakSeconds = 0,
+    this.longestWalkBreakSeconds = 0,
+    this.longestRunningStretchSeconds = 0,
+    this.firstHalf,
+    this.secondHalf,
+    this.cadenceVariation,
+    this.flightSeconds,
+    this.contactSeconds,
   });
 
   factory RunStats.of(
@@ -279,17 +277,49 @@ class RunStats {
     double? editedDistanceM,
   }) {
     double binDistance(RunBin b) =>
-        b.runningSteps * runStepLengthM + b.walkingSteps * walkStepLengthM;
+        b.stepsWhileRunning * runStepLengthM + b.walkingSteps * walkStepLengthM;
     final seconds = bins.fold<double>(0, (n, b) => n + b.seconds);
     final runningSeconds = bins.fold<double>(0, (n, b) => n + b.runningSeconds);
     final steps = bins.fold<int>(0, (n, b) => n + b.steps);
-    final runningSteps = bins.fold<int>(0, (n, b) => n + b.runningSteps);
+    final runningSteps = bins.fold<int>(0, (n, b) => n + b.stepsWhileRunning);
     final estimated = bins.fold<double>(0, (n, b) => n + binDistance(b));
     final distance = editedDistanceM ?? estimated;
     // A corrected distance rescales every bin, so charts stay consistent.
     final scale = estimated > 0 ? distance / estimated : 1.0;
-    final hrBins = bins.where((b) => b.heartRateBpm != null).toList();
-    final hrSeconds = hrBins.fold<double>(0, (n, b) => n + b.seconds);
+    final gaitSteps = bins.fold<int>(0, (n, b) => n + b.gaitSteps);
+    final breaks = _stretches(bins, running: false);
+    // Halves by covered time, at bin resolution.
+    final firstHalf = <RunBin>[];
+    final secondHalf = <RunBin>[];
+    for (final b in bins) {
+      (b.offsetSeconds + b.seconds / 2 < seconds / 2 ? firstHalf : secondHalf)
+          .add(b);
+    }
+    RunHalf? half(List<RunBin> part) {
+      final steps = part.fold<int>(0, (n, b) => n + b.stepsWhileRunning);
+      final time = part.fold<double>(0, (n, b) => n + b.runningSeconds);
+      if (steps == 0 || time <= 0) return null;
+      return RunHalf(
+        runningSeconds: time,
+        runningSteps: steps,
+        runningDistanceM: steps * runStepLengthM * scale,
+      );
+    }
+
+    // Variation of cadence over bins that were (almost) fully running.
+    final cadences = [
+      for (final b in bins)
+        if (b.seconds >= 4 && b.runningSeconds >= 0.8 * b.seconds)
+          b.steps / b.seconds * 60,
+    ];
+    double? variation;
+    if (cadences.length >= 3) {
+      final mean = cadences.reduce((a, b) => a + b) / cadences.length;
+      final variance =
+          cadences.map((c) => (c - mean) * (c - mean)).reduce((a, b) => a + b) /
+              cadences.length;
+      variation = mean > 0 ? math.sqrt(variance) / mean : null;
+    }
     return RunStats(
       seconds: seconds,
       runningSeconds: runningSeconds,
@@ -297,49 +327,222 @@ class RunStats {
       runningSteps: runningSteps,
       estimatedDistanceM: estimated,
       distanceM: distance,
-      cadenceSpm:
-          runningSeconds > 0 ? runningSteps / runningSeconds * 60 : null,
-      paceSecondsPerKm: distance > 0 ? seconds / (distance / 1000) : null,
-      heartRateBpm: hrSeconds > 0
-          ? hrBins.fold<double>(
-                0,
-                (n, b) => n + b.heartRateBpm! * b.seconds,
-              ) /
-              hrSeconds
+      runningDistanceM: runningSteps * runStepLengthM * scale,
+      splits: _splits(bins, (b) => binDistance(b) * scale),
+      walkBreaks: breaks.length,
+      walkBreakSeconds: breaks.fold<double>(0, (n, s) => n + s),
+      longestWalkBreakSeconds: breaks.fold<double>(0, math.max),
+      longestRunningStretchSeconds:
+          _stretches(bins, running: true).fold<double>(0, math.max),
+      firstHalf: half(firstHalf),
+      secondHalf: half(secondHalf),
+      cadenceVariation: variation,
+      flightSeconds: gaitSteps > 0
+          ? bins.fold<double>(0, (n, b) => n + b.flightSeconds) / gaitSteps
           : null,
-      maxHeartRateBpm: hrBins.isEmpty
-          ? null
-          : hrBins.map((b) => b.maxHeartRateBpm!).reduce(math.max),
+      contactSeconds: gaitSteps > 0
+          ? bins.fold<double>(0, (n, b) => n + b.contactSeconds) / gaitSteps
+          : null,
       points: [
         for (final b in bins)
           RunPoint(
             offsetSeconds: b.offsetSeconds,
             running: b.isRunning,
+            distanceM: binDistance(b) * scale,
             cadenceSpm: b.seconds > 0 ? b.steps / b.seconds * 60 : null,
-            paceSecondsPerKm: binDistance(b) > 0
-                ? b.seconds / (binDistance(b) * scale / 1000)
-                : null,
-            heartRateBpm: b.heartRateBpm,
+            paceSecondsPerKm: _pace(b.seconds, binDistance(b) * scale),
           ),
       ],
     );
   }
 
-  /// Covered time from the first to the last running moment.
+  /// Covered time of the (trimmed) run.
   final double seconds;
 
-  /// Time classified as running; [seconds] also includes walking in between.
+  /// Time classified as running.
   final double runningSeconds;
   final int steps, runningSteps;
-  final double estimatedDistanceM, distanceM;
-
-  /// Running steps per minute of running time.
-  final double? cadenceSpm;
-
-  /// Average pace over [seconds] and [distanceM].
-  final double? paceSecondsPerKm;
-  final double? heartRateBpm, maxHeartRateBpm;
+  final double estimatedDistanceM, distanceM, runningDistanceM;
   final List<RunPoint> points;
+
+  /// Time per full kilometre; the last entry may be a shorter rest.
+  final List<RunSplit> splits;
+
+  /// Walking stretches between running stretches (5 s resolution).
+  final int walkBreaks;
+  final double walkBreakSeconds, longestWalkBreakSeconds;
+  final double longestRunningStretchSeconds;
+
+  /// Running figures of the first and second half of the covered time.
+  final RunHalf? firstHalf, secondHalf;
+
+  /// Standard deviation / mean of the cadence of fully running bins.
+  final double? cadenceVariation;
+
+  /// Average estimated flight and ground contact time per running step (s).
+  /// Estimated from head motion; see `RunTracker.airborneThreshold`.
+  final double? flightSeconds, contactSeconds;
+
+  double? get runningStepLengthM =>
+      runningSteps > 0 ? runningDistanceM / runningSteps : null;
+  double? get walkingStepLengthM =>
+      walkingSteps > 0 ? walkingDistanceM / walkingSteps : null;
+
+  /// Covered seconds of each maximal stretch of running (or non-running)
+  /// bins. Non-running stretches at either end are not breaks.
+  static List<double> _stretches(List<RunBin> bins, {required bool running}) {
+    final first = bins.indexWhere((b) => b.isRunning);
+    final last = bins.lastIndexWhere((b) => b.isRunning);
+    if (first < 0) return const [];
+    final result = <double>[];
+    double? current;
+    for (final b in bins.sublist(first, last + 1)) {
+      if (b.isRunning == running) {
+        current = (current ?? 0) + b.seconds;
+      } else if (current != null) {
+        result.add(current);
+        current = null;
+      }
+    }
+    if (current != null) result.add(current);
+    return result;
+  }
+
+  static List<RunSplit> _splits(
+    List<RunBin> bins,
+    double Function(RunBin) distanceOf,
+  ) {
+    final splits = <RunSplit>[];
+    var time = 0.0, splitStart = 0.0, splitDistance = 0.0;
+    for (final b in bins) {
+      final d = distanceOf(b);
+      var used = 0.0;
+      // A bin can complete a kilometre part-way; interpolate within it.
+      while (d > 0 && splitDistance + (d - used) >= 1000) {
+        final need = 1000 - splitDistance;
+        final at = time + b.seconds * (used + need) / d;
+        splits.add(RunSplit(distanceM: 1000, seconds: at - splitStart));
+        splitStart = at;
+        used += need;
+        splitDistance = 0;
+      }
+      splitDistance += d - used;
+      time += b.seconds;
+    }
+    if (splitDistance >= 50) {
+      splits.add(
+        RunSplit(distanceM: splitDistance, seconds: time - splitStart),
+      );
+    }
+    return splits;
+  }
+
+  /// Rest of [seconds]: walking, and standing between running stretches.
+  double get walkingSeconds => math.max(0, seconds - runningSeconds);
+  int get walkingSteps => steps - runningSteps;
+  double get walkingDistanceM => math.max(0, distanceM - runningDistanceM);
+
+  /// Share of [seconds] spent running, 0–1.
+  double get runningShare => seconds > 0 ? runningSeconds / seconds : 0;
+
+  /// Share of [steps] taken running, 0–1.
+  double get runningStepShare => steps > 0 ? runningSteps / steps : 0;
+
+  /// All steps per minute of [seconds].
+  double? get cadenceSpm => _perMinute(steps, seconds);
+  double? get runningCadenceSpm => _perMinute(runningSteps, runningSeconds);
+  double? get walkingCadenceSpm => _perMinute(walkingSteps, walkingSeconds);
+
+  /// Average pace over the whole run, walking included.
+  double? get paceSecondsPerKm => _pace(seconds, distanceM);
+
+  /// Pace of the running parts only.
+  double? get runningPaceSecondsPerKm =>
+      _pace(runningSeconds, runningDistanceM);
+  double? get walkingPaceSecondsPerKm =>
+      _pace(walkingSeconds, walkingDistanceM);
+
+  /// Average step length after any distance correction.
+  double? get stepLengthM => steps > 0 ? distanceM / steps : null;
+
+  static double? _perMinute(int steps, double seconds) =>
+      seconds > 0 && steps > 0 ? steps / seconds * 60 : null;
+  static double? _pace(double seconds, double meters) =>
+      meters > 0 && seconds > 0 ? seconds / (meters / 1000) : null;
+}
+
+/// Time for one kilometre (or the shorter rest at the end).
+class RunSplit {
+  const RunSplit({required this.distanceM, required this.seconds});
+  final double distanceM, seconds;
+  double get paceSecondsPerKm => seconds / (distanceM / 1000);
+}
+
+/// Running figures of one half of a run.
+class RunHalf {
+  const RunHalf({
+    required this.runningSeconds,
+    required this.runningSteps,
+    required this.runningDistanceM,
+  });
+  final double runningSeconds, runningDistanceM;
+  final int runningSteps;
+  double get cadenceSpm => runningSteps / runningSeconds * 60;
+  double? get paceSecondsPerKm =>
+      runningDistanceM > 0 ? runningSeconds / (runningDistanceM / 1000) : null;
+}
+
+/// A run compared with earlier runs that contain running.
+class RunComparison {
+  const RunComparison({
+    required this.previousRuns,
+    this.averageDistanceM,
+    this.averageRunningPaceSecondsPerKm,
+    this.averageRunningCadenceSpm,
+    this.longestDistance = false,
+    this.fastestRunningPace = false,
+  });
+
+  /// Compares [run] with the runs in [all] that started before it.
+  factory RunComparison.of(RunRecord run, Iterable<RunRecord> all) {
+    final seen = <String>{run.id};
+    final previous = [
+      for (final r in all)
+        if (r.startedAt.isBefore(run.startedAt) &&
+            seen.add(r.id) &&
+            r.stats.runningSteps > 0)
+          r.stats,
+    ];
+    if (previous.isEmpty) return const RunComparison(previousRuns: 0);
+    double? average(Iterable<double?> values) {
+      final known = values.whereType<double>().toList();
+      return known.isEmpty
+          ? null
+          : known.reduce((a, b) => a + b) / known.length;
+    }
+
+    final stats = run.stats;
+    final paces = previous.map((s) => s.runningPaceSecondsPerKm);
+    final fastest = paces.whereType<double>().fold<double?>(
+          null,
+          (best, p) => best == null || p < best ? p : best,
+        );
+    final pace = stats.runningPaceSecondsPerKm;
+    return RunComparison(
+      previousRuns: previous.length,
+      averageDistanceM: average(previous.map((s) => s.distanceM)),
+      averageRunningPaceSecondsPerKm: average(paces),
+      averageRunningCadenceSpm:
+          average(previous.map((s) => s.runningCadenceSpm)),
+      longestDistance: previous.every((s) => stats.distanceM > s.distanceM),
+      fastestRunningPace: pace != null && (fastest == null || pace < fastest),
+    );
+  }
+
+  final int previousRuns;
+  final double? averageDistanceM, averageRunningPaceSecondsPerKm;
+  final double? averageRunningCadenceSpm;
+  final bool longestDistance, fastestRunningPace;
 }
 
 /// Persisted session, including interrupted sessions recovered after restart.

@@ -9,9 +9,9 @@ import 'package:open_wearable/view_models/wearables_provider.dart';
 
 class _Config
     extends SensorFrequencyConfiguration<SensorFrequencyConfigurationValue> {
-  _Config([String name = 'IMU'])
+  _Config()
       : super(
-          name: name,
+          name: 'IMU',
           values: [
             for (final hz in [0, 50, 100, 200])
               SensorFrequencyConfigurationValue(frequencyHz: hz.toDouble()),
@@ -50,50 +50,23 @@ class _Sensor extends Sensor<SensorDoubleValue> {
       );
 }
 
-class _PpgSensor extends Sensor<SensorDoubleValue> {
-  _PpgSensor(_Config config)
-      : super(
-          sensorName: 'Photoplethysmography',
-          chartTitle: 'PPG',
-          shortChartTitle: 'PPG',
-          timestampExponent: -6,
-          relatedConfigurations: [config],
-        );
-  final data = StreamController<SensorDoubleValue>.broadcast(sync: true);
-  @override
-  List<String> get axisNames => ['Red', 'Infrared', 'Green', 'Ambient'];
-  @override
-  List<String> get axisUnits => List.filled(4, 'raw');
-  @override
-  Stream<SensorDoubleValue> get sensorStream => data.stream;
-  void emit(double seconds) => data.add(
-        SensorDoubleValue(
-          values: [1, 2, 3, 4],
-          timestamp: (seconds * 1000000).round(),
-        ),
-      );
-}
-
 class _Ear extends Wearable
     implements SensorManager, SensorConfigurationManager {
-  _Ear({this.includeGyro = true, this.includePpg = false})
+  _Ear({this.includeGyro = true})
       : super(
           name: 'OpenEarable 2.0',
           disconnectNotifier: WearableDisconnectNotifier(),
         );
   final config = _Config();
-  final ppgConfig = _Config('PPG');
-  final bool includeGyro, includePpg;
+  final bool includeGyro;
   late final acc = _Sensor(config, gyro: false);
   late final gyro = _Sensor(config, gyro: true);
-  late final ppg = _PpgSensor(ppgConfig);
   @override
   String get deviceId => 'ear';
   @override
-  List<Sensor> get sensors => [acc, if (includeGyro) gyro, if (includePpg) ppg];
+  List<Sensor> get sensors => [acc, if (includeGyro) gyro];
   @override
-  List<SensorConfiguration> get sensorConfigurations =>
-      [config, if (includePpg) ppgConfig];
+  List<SensorConfiguration> get sensorConfigurations => [config];
   @override
   Stream<Map<SensorConfiguration, SensorConfigurationValue>>
       get sensorConfigurationStream => const Stream.empty();
@@ -111,11 +84,6 @@ class _Devices extends WearablesProvider {
       ..addSensorConfiguration(
         ear.config,
         ear.config.values.first,
-        markPending: false,
-      )
-      ..addSensorConfiguration(
-        ear.ppgConfig,
-        ear.ppgConfig.values.first,
         markPending: false,
       );
     notifyListeners();
@@ -187,33 +155,6 @@ void main() {
     expect(reconnected.config.requests, [100]);
     await source.close();
     expect(reconnected.config.requests, [100, 0]);
-    await sub.cancel();
-    source.dispose();
-    await Future<void>.delayed(Duration.zero);
-    devices.dispose();
-  });
-  test('PPG streams at 50 Hz without lowering the IMU, restored on close',
-      () async {
-    final devices = _Devices();
-    final ear = _Ear(includePpg: true);
-    devices.connect(ear);
-    final source = OpenEarableActivitySource(devices);
-    final optical = <OpticalSample>[];
-    final sub = source.optical.listen(optical.add);
-    await source.open('ear');
-    expect(ear.config.requests, [100]);
-    expect(ear.ppgConfig.requests, [50]);
-    for (var i = 0; i < 5; i++) {
-      ear.ppg.emit(1 + i / 50);
-    }
-    await Future<void>.delayed(Duration.zero);
-    expect(optical, hasLength(5));
-    expect(optical.first.seconds, 1);
-    expect(optical.first.ir, 2);
-    expect(optical.first.green, 3);
-    await source.close();
-    expect(ear.config.requests, [100, 0]);
-    expect(ear.ppgConfig.requests, [50, 0]);
     await sub.cancel();
     source.dispose();
     await Future<void>.delayed(Duration.zero);

@@ -9,7 +9,7 @@ Stand: 19.11.2026. Code: [`activity_engine.dart`](../../open_wearable/lib/apps/a
 3. **Peak-Erkennung:** Ein Peak zählt, wenn er über max(0,65 m/s², 28 % der laufenden Amplitude) liegt, mindestens 1,1 m/s² über dem letzten Tal und mindestens 280 ms nach dem letzten akzeptierten Peak.
 4. **Regelmäßigkeit:** Abstände von 0,28–1,5 s, höchstens ±40 % Abweichung von der Kadenz (Median der letzten 4 Schrittabstände). Gezählt wird erst nach 3 regelmäßigen Peaks, die ersten 3 dann rückwirkend.
 5. **Bestätigte Gehphase:** Ein Abstand von etwa 2× oder 3× der Kadenz zählt die fehlenden Schritte mit. Ein einzelner unregelmäßiger Peak wird ignoriert, erst ein zweiter in Folge beendet die Gehphase.
-6. **Unterdrückung:** Keine Schritte während Sprüngen, bei abgeschnittenen Samples und bei schneller Kippbewegung des Kopfs (siehe unten).
+6. **Unterdrückung:** Keine Schritte während Sprüngen und bei schneller Kippbewegung des Kopfs (siehe unten). Abgeschnittene Samples (±2 g) unterdrücken seit 19.11.2026 nichts mehr, siehe [Änderung](#änderung-19112026-kein-stillstand-nach-datenlücken-übersteuerung-beim-laufen).
 7. **Form des Peaks:** Vor jedem Peak wird gemessen, wie lange das Signal unter seiner langsamen Grundlinie lag (Mulde). Ist die Mulde länger als eine Kadenz, wird der Peak ignoriert. So zählt Hinsetzen nicht als Schritt (siehe unten).
 
 ## Parameter
@@ -116,6 +116,42 @@ Abbildungen: [Laufen](../figures/step_replay_run.png), [Gehen und Hinsetzen](../
 **Lösung:** Wurde 1,0 s lang kein Peak akzeptiert, nähert sich die Amplitude mit einer Zeitkonstante von 2,0 s wieder dem Startwert 2 m/s². Nur nach unten, kleinere Amplituden bleiben unverändert.
 
 **Ergebnis:** Replay der 3 Aufnahmen vom 18.11.2026 (eine Person, 100 Hz, keine Referenz): Gehen und Laufen 135 → 136 Schritte (ein zusätzlicher Schritt beim Loslaufen bei 15,7 s, Laufbeginn etwa 15,5 s), die beiden Aufnahmen mit Hinsetzen unverändert. Alle Tests bestehen. Die Schritte beim Abbremsen vom Laufen zum Gehen (50–54 s) fehlen weiterhin. Dort ändert sich die Kadenz schneller, als die Regelmäßigkeitsprüfung folgt.
+
+## Änderung 19.11.2026: kein Stillstand nach Datenlücken, Übersteuerung beim Laufen
+
+**Problem:** Erster Lauf draußen, 6 km in etwa 39 min, eine Person, OpenEarable 2.0 links, 100 Hz, Referenz Garmin-Uhr (3252 Doppelschritte = 6504 Schritte, im Mittel 168 Schritte/min). Die App zählte während des Laufs 2541 Schritte: in Minute 1–11 und 32–34 gar keine, sonst meist 75–150 pro Minute. Rohdaten bleiben lokal.
+
+**Ursache 1, Datenlücken:** Bei einer Lücke über 0,12 s hat die Engine komplett neu kalibriert und erst nach 1,5 s Stillstand weitergezählt. Beim Laufen steht niemand still. Dreimal führte eine Lücke dazu, dass die App „Stand still to calibrate“ anzeigte. Die Person blieb dann jeweils stehen, bis die App wieder kalibriert war, und pausierte dafür die Garmin-Uhr. Alle drei Stopps des Laufs gehen auf diesen Fehler zurück:
+
+| Lücke | App wieder kalibriert | Garmin pausiert |
+| --- | --- | --- |
+| 0,21 s nach 13 s | 763 s | 760–769 s |
+| 0,18 s nach 1149 s | 1158 s | 1156–1161 s |
+| 0,15 s nach 1910 s | 2137 s | 2133–2139 s |
+
+Zeiten ab Start der Garmin-Aufzeichnung, Kalibrierung aus der Spalte `calibrated` im Export. Im ganzen Lauf gab es 29 Lücken über 0,12 s, fast alle unter 0,3 s. Die meisten fielen in Abschnitte, in denen die App ohnehin schon auf Stillstand wartete.
+
+**Ursache 2, Übersteuerung:** Der Beschleunigungssensor misst ±2 g. Beim Laufen schlägt die y-Achse bei vielen Schritten an (19,62 m/s², etwa 1 % der Samples, also bei etwa jedem dritten Schritt). Jedes abgeschnittene Sample hat den Schrittzähler zurückgesetzt, danach brauchte er wieder 3 regelmäßige Peaks. Deshalb fehlten auch in den Minuten mit Zählung 20–60 % der Schritte.
+
+**Änderung:**
+
+- Lücken und Uhr-Neustarts verwerfen nur noch angefangene Bewegungen und behalten die Kalibrierung. Die Schwerkraftrichtung führt der Komplementärfilter auch in Bewegung nach. Bei Verbindungsabbrüchen und Pausen kalibriert der Controller weiter neu.
+- Abgeschnittene Samples setzen den Schrittzähler nicht mehr zurück. Ein abgeschnittener Peak ist oben flach, bleibt aber ein Peak. Für Sprunghöhe und Wiederholungen bleibt die Behandlung unverändert.
+- Das Replay-Tool zählte nur Zeilen, in denen die App live kalibriert war, und übernahm damit den Fehler. Jetzt zählt es ab Sessionbeginn alles.
+
+**Ergebnis:** Replay der Aufnahme (Garmin-Zeitraum, 39 volle Minuten): live 2510 Schritte, nur Lücken-Änderung 4313, beide Änderungen 6440. Garmin 6550 im selben Zeitraum (−1,7 %). Pro Minute liegt das Replay meist innerhalb von ±5 Schritten der Garmin-Kadenz, ausgenommen die drei Minuten mit den Stopps zum Kalibrieren (Minute 12, 19 und 35). Mit der Änderung wären diese Stopps nicht nötig gewesen. Über den ganzen Lauf: 6486 statt 6504 Schritte. Die 3 Aufnahmen vom 18.11. und der Indoor-Lauf zählen unverändert (136, 9, 10, 36). Alle Tests bestehen, neue Tests für Lücken ohne Stillstand und abgeschnittene Laufschritte.
+
+![Schritte pro Minute beim 6-km-Lauf](../figures/outside6k_step_rate.png)
+
+Skript: [`outside6k_step_rate.py`](../figures/outside6k_step_rate.py).
+
+**Verworfen:**
+
+- *Lückengrenze von 0,12 s anheben:* hätte diese Aufnahme gerettet, nach einer längeren Lücke wäre das Problem aber dasselbe.
+- *Bei langen Lücken doch neu kalibrieren:* Ein Abbruch mitten im Lauf hätte die Zählung wieder bis zum nächsten Stillstand angehalten. Echte Verbindungsabbrüche behandelt der Controller ohnehin.
+- *Abgeschnittene Samples weglassen statt verarbeiten:* entfernt die Spitze des Peaks und damit den Schritt.
+
+**Offen:** Nur eine Person und ein Lauf. Ob Gehen mit abgeschnittenen Samples (z. B. Stampfen, Springen im Schrittmodus) jetzt zusätzliche Schritte erzeugt, ist ungetestet. Live in der App noch nicht bestätigt.
 
 ## Bekannte Grenzen
 

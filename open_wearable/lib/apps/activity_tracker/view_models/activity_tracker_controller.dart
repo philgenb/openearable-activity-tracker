@@ -31,12 +31,6 @@ class ActivityTrackerController extends ChangeNotifier
     _statusSubscription = source.interruptions.listen((message) {
       if (message != null) _interrupt(message);
     });
-    _heartRateSubscription = source.heartRate.listen(_onHeartRate);
-    _opticalSubscription = source.optical.listen((o) {
-      if (isTracking) {
-        this.storage.appendPpg(o.seconds, o.red, o.ir, o.green, o.ambient);
-      }
-    });
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (deviceId == null) return;
       if (_lastArrival != null &&
@@ -51,28 +45,22 @@ class ActivityTrackerController extends ChangeNotifier
   final ActivitySensorSource source;
   final ActivityStorage storage;
 
-  /// Running classification and automatic run start/stop.
+  /// Running classification and the timeline of the active run.
   final RunTracker runTracker;
   final bool _observeLifecycle;
   final engine = ActivityEngine();
   late final Future<void> ready;
   late final StreamSubscription<MotionSample> _sampleSubscription;
   late final StreamSubscription<String?> _statusSubscription;
-  late final StreamSubscription<HeartRateSample> _heartRateSubscription;
-  late final StreamSubscription<OpticalSample> _opticalSubscription;
 
   /// The run being recorded, if any.
   RunRecord? activeRun;
 
-  /// Latest heart-rate estimate, including rejected ones.
-  HeartRateSample? heartRate;
-
-  /// One-off message about an automatic run start/stop or a discarded run.
+  /// One-off message about a discarded run.
   String? runNotice;
 
   /// Personal step-length factor, learnt from distances the user corrected.
   double runStepScale = 1;
-  DateTime? _firstRunningAt;
   late final Timer _timer;
   final List<ActivitySession> sessions = [];
   final Map<String, int> _dailySteps = {};
@@ -253,68 +241,65 @@ class ActivityTrackerController extends ChangeNotifier
   bool get canStartRun =>
       canCount && mode == ActivityKind.steps && activeRun == null;
 
-  /// Live statistics of the active run: from the first running moment to now.
+  /// Live statistics of the active run: everything since the start. Running
+  /// and walking only matter once the run ends (see [stopRun]).
   RunStats? get liveRunStats {
     final run = activeRun;
     if (run == null) return null;
     return RunStats.of(
-      RunTracker.trim(runTracker.activeBins, keepEnd: true),
+      runTracker.activeBins,
       runStepLengthM: run.runStepLengthM,
       walkStepLengthM: run.walkStepLengthM,
     );
   }
 
-  /// Starts a run manually. Walking before the first running step and after
-  /// the last one is trimmed when the run ends.
+  /// Starts recording a run immediately. Walking before the first running
+  /// stretch and after the last one is trimmed when the run ends.
   void startRun() {
     if (!canStartRun) return;
     runTracker.start();
-    _beginRun(automatic: false, startedAt: DateTime.now());
-  }
-
-  void _beginRun({required bool automatic, required DateTime startedAt}) {
     activeRun = RunRecord(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
-      startedAt: startedAt,
-      automatic: automatic,
+      startedAt: DateTime.now(),
       runStepLengthM: RunRecord.defaultRunStepLengthM * runStepScale,
       walkStepLengthM: RunRecord.defaultWalkStepLengthM * runStepScale,
     );
-    _firstRunningAt = automatic ? startedAt : null;
-    runNotice = automatic
-        ? 'Run detected after 2 minutes of running and started automatically.'
-        : null;
+    runNotice = null;
     unawaited(checkpoint());
     _notify();
   }
 
-  /// Ends the active run. [reason] is `manual`, `auto` or `session`.
-  void stopRun({String reason = 'manual'}) {
+  /// Ends the active run. [reason] is `manual` or `session`. Returns the
+  /// saved run, or null if nothing was recorded and the run was discarded.
+  RunRecord? stopRun({String reason = 'manual'}) {
     final run = activeRun;
-    if (run == null) return;
-    final lastRunning = DateTime.now().subtract(
-      Duration(
-        milliseconds: (runTracker.secondsSinceRunning * 1000).round(),
-      ),
-    );
-    final bins = runTracker.stop();
+    if (run == null) return null;
+    final now = DateTime.now();
+    final recording = runTracker.stop();
     activeRun = null;
-    if (bins.isEmpty) {
-      runNotice = 'No running was detected, so the run was not saved.';
+    final saved = recording.any((b) => b.seconds > 0);
+    if (!saved) {
+      runNotice = 'Nothing was recorded, so the run was not saved.';
     } else {
+      // Covered sensor time approximates wall time; pauses are not covered.
+      Duration time(double seconds) =>
+          Duration(milliseconds: (seconds * 1000).round());
+      final trimmed = RunTracker.trimRecording(recording);
       run
-        ..bins = bins
+        ..bins = trimmed.bins
+        ..trimmedStartSeconds = trimmed.trimmedStart
+        ..trimmedEndSeconds = trimmed.trimmedEnd
         ..endReason = reason
-        ..startedAt = _firstRunningAt ?? run.startedAt
-        ..endedAt = lastRunning;
+        ..startedAt = run.startedAt.add(time(trimmed.trimmedStart))
+        ..endedAt = now.subtract(time(trimmed.trimmedEnd));
       current?.runs.add(run);
-      runNotice = reason == 'auto'
-          ? 'Run ended automatically after 4 minutes without running.'
-          : null;
+      runNotice = trimmed.bins.any((b) => b.isRunning)
+          ? null
+          : 'No running was detected; the whole recording was saved.';
     }
-    _firstRunningAt = null;
     unawaited(checkpoint());
     _notify();
+    return saved ? run : null;
   }
 
   /// Corrects a run's distance. The ratio to the step-based estimate also
@@ -333,15 +318,6 @@ class ActivityTrackerController extends ChangeNotifier
   void dismissRunNotice() {
     runNotice = null;
     _notify();
-  }
-
-  void _onHeartRate(HeartRateSample sample) {
-    heartRate = sample;
-    if (!isTracking) return;
-    storage.appendHeartRate(sample.seconds, sample.bpm, sample.quality);
-    if (sample.usable && canCount && mode == ActivityKind.steps) {
-      runTracker.addHeartRate(sample.bpm!);
-    }
   }
 
   void _keepScreenOn(bool on) {
@@ -404,24 +380,9 @@ class ActivityTrackerController extends ChangeNotifier
       }
     }
     if (isTracking && canCount && mode == ActivityKind.steps) {
-      final event =
-          runTracker.addSample(sample.seconds, sample.acceleration.length);
-      runTracker.addSteps(sample.seconds, update.steps);
-      if (activeRun != null && runTracker.running) {
-        _firstRunningAt ??= DateTime.now();
-      }
-      if (event == RunEvent.autoStarted) {
-        _beginRun(
-          automatic: true,
-          startedAt: DateTime.now().subtract(
-            Duration(
-              milliseconds: (runTracker.streakSeconds * 1000).round(),
-            ),
-          ),
-        );
-      } else if (event == RunEvent.autoStopped) {
-        stopRun(reason: 'auto');
-      }
+      runTracker
+        ..addSample(sample.seconds, sample.acceleration.length)
+        ..addSteps(sample.seconds, update.steps);
     }
     if (isTracking) {
       if (update.steps > 0) {
@@ -481,7 +442,7 @@ class ActivityTrackerController extends ChangeNotifier
         if (identical(s, current) && run != null) {
           // The active run is saved as far as it got; restored as interrupted.
           final partial = RunRecord.fromJson(run.toJson())
-            ..bins = RunTracker.trim(runTracker.activeBins);
+            ..bins = RunTracker.trimRecording(runTracker.activeBins).bins;
           json['runs'] = [...s.runs.map((r) => r.toJson()), partial.toJson()];
         }
         if (identical(s, current) &&
@@ -535,8 +496,6 @@ class ActivityTrackerController extends ChangeNotifier
     _timer.cancel();
     unawaited(_sampleSubscription.cancel());
     unawaited(_statusSubscription.cancel());
-    unawaited(_heartRateSubscription.cancel());
-    unawaited(_opticalSubscription.cancel());
     if (current != null) _keepScreenOn(false);
     unawaited(checkpoint().whenComplete(storage.closeTrace));
     source.dispose();

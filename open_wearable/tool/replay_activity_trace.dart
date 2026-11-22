@@ -6,16 +6,29 @@ import 'package:open_wearable/apps/activity_tracker/models/run_tracker.dart';
 
 /// Replays exported numeric IMU CSV files through the exact live algorithms.
 /// Run: dart run tool/replay_activity_trace.dart path/to/session.csv [...]
+///
+/// With `--steps-csv <dir>` the sensor time of every replayed step is written
+/// to `<dir>/<trace name>_steps.csv` (columns `sensor_seconds,steps`), e.g.
+/// for plotting the step rate against a reference.
 Future<void> main(List<String> arguments) async {
+  arguments = [...arguments];
+  String? stepsDir;
+  final stepsFlag = arguments.indexOf('--steps-csv');
+  if (stepsFlag >= 0 && stepsFlag + 1 < arguments.length) {
+    stepsDir = arguments[stepsFlag + 1];
+    arguments.removeRange(stepsFlag, stepsFlag + 2);
+  }
   if (arguments.isEmpty) {
     stderr.writeln(
-      'Usage: dart run tool/replay_activity_trace.dart <IMU.csv> [...]',
+      'Usage: dart run tool/replay_activity_trace.dart '
+      '[--steps-csv <dir>] <IMU.csv> [...]',
     );
     exitCode = 64;
     return;
   }
   final results = <Map<String, dynamic>>[];
   for (final path in arguments) {
+    final stepTimes = StringBuffer('sensor_seconds,steps\n');
     final engine = ActivityEngine();
     Map<String, double>? initialCalibration;
     final metadata = File(path.replaceFirst(RegExp(r'\.csv$'), '.json'));
@@ -30,25 +43,41 @@ Future<void> main(List<String> arguments) async {
       }
     }
     final counts = <String, int>{};
-    final runTracker = RunTracker();
+    // The whole trace is replayed as one manual run.
+    final runTracker = RunTracker()..start();
     final runs = <Map<String, dynamic>>[];
     void endRun(String reason) {
-      final bins = runTracker.stop();
-      if (bins.isEmpty) return;
+      final recording = runTracker.stop();
+      if (recording.isEmpty) return;
+      final trimmed = RunTracker.trimRecording(recording);
       final stats = RunRecord(
         id: '${runs.length + 1}',
         startedAt: DateTime(0),
-        automatic: true,
-        bins: bins,
+        bins: trimmed.bins,
       ).stats;
       runs.add({
         'endReason': reason,
+        'trimmedStartSeconds': trimmed.trimmedStart,
+        'trimmedEndSeconds': trimmed.trimmedEnd,
         'seconds': stats.seconds,
         'runningSeconds': stats.runningSeconds,
+        'walkingSeconds': stats.walkingSeconds,
         'steps': stats.steps,
         'runningSteps': stats.runningSteps,
-        'cadenceSpm': stats.cadenceSpm,
+        'walkingSteps': stats.walkingSteps,
+        'runningCadenceSpm': stats.runningCadenceSpm,
+        'walkingCadenceSpm': stats.walkingCadenceSpm,
         'estimatedDistanceM': stats.estimatedDistanceM,
+        'paceSecondsPerKm': stats.paceSecondsPerKm,
+        'runningPaceSecondsPerKm': stats.runningPaceSecondsPerKm,
+        'flightMs': (stats.flightSeconds ?? 0) * 1000,
+        'contactMs': (stats.contactSeconds ?? 0) * 1000,
+        'walkBreaks': stats.walkBreaks,
+        'longestRunningStretchSeconds': stats.longestRunningStretchSeconds,
+        'cadenceVariation': stats.cadenceVariation,
+        'firstHalfCadenceSpm': stats.firstHalf?.cadenceSpm,
+        'secondHalfCadenceSpm': stats.secondHalf?.cadenceSpm,
+        'splitsSeconds': [for (final s in stats.splits) s.seconds],
       });
     }
 
@@ -108,8 +137,13 @@ Future<void> main(List<String> arguments) async {
         );
         samples++;
         // Pre-roll calibrates the replay but is outside the recorded session.
-        if (values['calibrated'] != 'true') continue;
+        // Later rows count even where the live engine was uncalibrated, so a
+        // changed algorithm is not bounded by the recorded calibration state.
+        if (!sessionStarted) continue;
         steps += update.steps;
+        if (update.steps > 0) {
+          stepTimes.writeln('${values['sensor_seconds']},${update.steps}');
+        }
         if (kind == ActivityKind.steps) {
           final sample = MotionSample(
             number('sensor_seconds'),
@@ -119,12 +153,9 @@ Future<void> main(List<String> arguments) async {
               number('az_m_s2'),
             ),
           );
-          final event = runTracker.addSample(
-            sample.seconds,
-            sample.acceleration.length,
-          );
-          runTracker.addSteps(sample.seconds, update.steps);
-          if (event == RunEvent.autoStopped) endRun('auto');
+          runTracker
+            ..addSample(sample.seconds, sample.acceleration.length)
+            ..addSteps(sample.seconds, update.steps);
         }
         counts.update(
           kind.name,
@@ -134,6 +165,14 @@ Future<void> main(List<String> arguments) async {
         if (update.jump != null) jumps.add(update.jump!.toJson());
       }
       endRun('end of trace');
+      if (stepsDir != null) {
+        final name = File(path).uri.pathSegments.last.replaceFirst(
+              RegExp(r'\.csv$'),
+              '',
+            );
+        await File('$stepsDir/${name}_steps.csv')
+            .writeAsString(stepTimes.toString());
+      }
       results.add({
         'file': path,
         'algorithmVersion': 'heuristic-1',
@@ -141,7 +180,7 @@ Future<void> main(List<String> arguments) async {
         'calibratedAtEnd': engine.calibrated,
         'samples': samples,
         'steps': steps,
-        'automaticRuns': runs,
+        'runs': runs,
         'repetitionsByMode': counts,
         'jumps': jumps,
       });

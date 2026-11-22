@@ -139,6 +139,13 @@ void main() {
       await preview(tester, 'overview-$width', key);
       // The running card sits above the exercises; small screens scroll.
       await tester.scrollUntilVisible(find.text('Squats'), 200);
+      // Centre it: depending on the layout above, the label can otherwise
+      // end up under the app bar or the bottom button.
+      await Scrollable.ensureVisible(
+        tester.element(find.text('Squats').first),
+        alignment: 0.5,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Squats').first);
       await tester.pumpAndSettle();
       expect(find.textContaining('Counting repetitions'), findsOneWidget);

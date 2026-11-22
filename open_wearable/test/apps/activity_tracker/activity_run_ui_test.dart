@@ -40,33 +40,45 @@ void main() {
       await tester.scrollUntilVisible(runCard, 200);
       await tester.tap(runCard);
       await tester.pumpAndSettle();
-      expect(find.text('•  Waiting for running steps'), findsOneWidget);
+      // Recording starts at once; running or walking is not shown live.
+      expect(find.text('•  Recording'), findsOneWidget);
+      expect(find.textContaining('Waiting'), findsNothing);
 
+      source.walk(30); // 15 s walking, trimmed at the end
       for (var i = 0; i < 40; i++) {
         source.run(1);
-        source.heartRateAt(152);
       }
       await tester.pumpAndSettle();
-      expect(find.text('•  Running'), findsOneWidget);
-      expect(find.text('152'), findsOneWidget);
+      expect(find.text('•  Recording'), findsOneWidget);
+      expect(find.text('•  Running'), findsNothing);
+      expect(find.text('Heart rate'), findsNothing);
       expect(find.text('Cadence'), findsOneWidget);
 
       await tester.tap(find.text('Stop run'));
       await tester.pumpAndSettle();
       expect(find.text('Run summary'), findsOneWidget);
-      expect(find.text('•  Started manually'), findsOneWidget);
+      expect(find.text('•  Run recovered'), findsNothing);
       expect(find.textContaining('tap to correct'), findsOneWidget);
+      expect(find.text('Total pace'), findsOneWidget);
+      expect(find.text('Running pace'), findsOneWidget);
+      await tester.scrollUntilVisible(find.textContaining('Not counted:'), 200);
+      expect(find.text('Share of time'), findsOneWidget);
+      final correct = find.textContaining('tap to correct');
+      await tester.scrollUntilVisible(correct, -200);
+      await Scrollable.ensureVisible(tester.element(correct), alignment: 0.5);
+      await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Distance'));
+      await tester.tap(correct);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '5,5');
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
-      expect(find.text('5.50 km'), findsOneWidget);
+      expect(find.text('5.50 km'), findsWidgets);
       expect(find.textContaining('Corrected by you'), findsOneWidget);
       expect(c.current!.runs.single.editedDistanceM, 5500);
 
-      await tester.scrollUntilVisible(find.text('Heart rate').last, 300);
+      await tester.scrollUntilVisible(find.text('Cadence').last, 300);
+      expect(find.text('Heart rate'), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       c.dispose();

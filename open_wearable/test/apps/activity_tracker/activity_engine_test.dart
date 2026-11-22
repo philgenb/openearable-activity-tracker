@@ -237,29 +237,42 @@ void main() {
     slow.jump(dt: 0.04);
     expect(slow.jumps.single.heightCm, isNull);
   });
-  test('data gaps discard partial flight and do not invent counts', () {
+  test('data gaps keep the calibration and do not invent counts', () {
     final r = _Replay()
       ..still()
       ..walk(10, 2);
     final previous = r.steps;
-    r.sample(9.8, dt: 3);
-    expect(r.engine.calibrated, isFalse);
+    r.sample(9.8, dt: 0.2);
+    // A gap used to require standing still again, so a run stopped counting
+    // after a single BLE gap.
+    expect(r.engine.calibrated, isTrue);
     expect(r.steps, previous);
-    r.still();
     r.walk(5, 2);
     expect(r.steps, previous + 5);
+  });
+  test('clipped impacts while running do not reset the step count', () {
+    final r = _Replay()..still();
+    // 2.8 Hz running steps whose peaks saturate the ±2 g range.
+    for (var i = 0; i < 30 / 2.8 * 100; i++) {
+      final z =
+          ActivityEngine.gravity + 11 * math.sin(2 * math.pi * 2.8 * i / 100);
+      r.sample(math.min(z, 19.6));
+    }
+    r.still(0.4);
+    expect(r.steps, inInclusiveRange(29, 30));
   });
   test('clock restarts recover and initial calibration can be replayed', () {
     final r = _Replay()..still();
     final saved = r.engine.calibration;
     r.time = 0;
     r.sample(ActivityEngine.gravity);
-    expect(r.engine.calibrated, isFalse);
-    r.still();
     expect(r.engine.calibrated, isTrue);
-    r.engine.restoreCalibration(saved);
     r.walk(5, 2);
     expect(r.steps, 5);
+    r.engine.recalibrate();
+    r.engine.restoreCalibration(saved);
+    r.walk(5, 2);
+    expect(r.steps, 10);
     expect(
       () => r.engine.restoreCalibration({'x': double.nan}),
       throwsArgumentError,

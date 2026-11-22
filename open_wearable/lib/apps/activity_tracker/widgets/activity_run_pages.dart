@@ -58,7 +58,7 @@ class ActivityRunCard extends StatelessWidget {
                 ActivityCaption(
                   active
                       ? '${runDuration(stats?.seconds ?? 0)} · ${runDistance(stats?.distanceM ?? 0)}'
-                      : 'Start a run, or run for 2 minutes to start one automatically',
+                      : 'Start a run manually',
                 ),
               ],
             ),
@@ -75,7 +75,7 @@ void openActivityRun(BuildContext context) => Navigator.push(
       MaterialPageRoute(builder: (_) => const ActivityRunPage()),
     );
 
-/// Live run: time, distance, pace, cadence and heart rate.
+/// Live run: time, distance, pace, cadence and steps.
 class ActivityRunPage extends StatelessWidget {
   const ActivityRunPage({super.key});
   @override
@@ -115,19 +115,15 @@ class ActivityRunPage extends StatelessWidget {
             return ActivityInterruptionView(controller: c);
           }
           final stats = c.liveRunStats!;
-          final tracker = c.runTracker;
-          final waiting = stats.points.isEmpty;
           return ActivityLayout(
             title: 'Running',
             actions: [
               OutlinedButton(onPressed: c.pause, child: const Text('Pause')),
               ElevatedButton(
                 onPressed: () {
-                  final before = c.current!.runs.length;
-                  c.stopRun();
-                  final saved = c.current?.runs.lastOrNull;
-                  // A run without any running is discarded, not saved.
-                  if (saved != null && c.current!.runs.length > before) {
+                  final saved = c.stopRun();
+                  // An empty recording is discarded, not saved.
+                  if (saved != null) {
                     Navigator.pushReplacement(
                       context,
                       MaterialPageRoute(
@@ -148,15 +144,13 @@ class ActivityRunPage extends StatelessWidget {
                   width: double.infinity,
                   child: Column(
                     children: [
+                      // Running or walking does not change the recording;
+                      // only a missing calibration stops step counting.
                       ActivityBadge(
-                        !c.engine.calibrated
-                            ? 'Stand still to calibrate'
-                            : tracker.running
-                                ? 'Running'
-                                : waiting
-                                    ? 'Waiting for running steps'
-                                    : 'Not running · ends in ${runDuration(math.max(0, tracker.autoStopSeconds - tracker.secondsSinceRunning))}',
-                        warning: !tracker.running && !waiting,
+                        c.engine.calibrated
+                            ? 'Recording'
+                            : 'Stand still to calibrate',
+                        warning: !c.engine.calibrated,
                       ),
                       const SizedBox(height: 12),
                       Text(
@@ -167,7 +161,7 @@ class ActivityRunPage extends StatelessWidget {
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const ActivityCaption('run time'),
+                      const ActivityCaption('since start'),
                     ],
                   ),
                 ),
@@ -187,7 +181,7 @@ class ActivityRunPage extends StatelessWidget {
                     child: ActivityMetric(
                       'Pace',
                       runPace(stats.paceSecondsPerKm),
-                      detail: 'Average',
+                      detail: 'Average so far',
                     ),
                   ),
                 ],
@@ -201,41 +195,29 @@ class ActivityRunPage extends StatelessWidget {
                       stats.cadenceSpm == null
                           ? '—'
                           : '${stats.cadenceSpm!.round()}',
-                      detail: 'Steps per minute',
+                      detail: 'Average steps/min',
                     ),
                   ),
                   const SizedBox(width: 10),
-                  Expanded(child: _HeartRateMetric(c.heartRate)),
+                  Expanded(
+                    child: ActivityMetric(
+                      'Steps',
+                      '${stats.steps}',
+                      detail: 'This run',
+                    ),
+                  ),
                 ],
               ),
               ActivityCaption(
-                '${c.current!.steps} steps this session. Walking in between '
-                'counts towards the run; walking before the first and after '
-                'the last running steps is left out. A run ends after '
-                '${(tracker.autoStopSeconds / 60).round()} minutes without running.',
+                '${c.current!.steps} steps this session. Everything is '
+                'recorded until you stop. Then walking and standing before '
+                'your first and after your last running stretch are '
+                'removed; walking in between counts towards the run.',
               ),
             ],
           );
         },
       );
-}
-
-class _HeartRateMetric extends StatelessWidget {
-  const _HeartRateMetric(this.sample);
-  final HeartRateSample? sample;
-  @override
-  Widget build(BuildContext context) {
-    final s = sample;
-    return ActivityMetric(
-      'Heart rate',
-      s != null && s.usable ? '${s.bpm!.round()}' : '—',
-      detail: s == null
-          ? 'No PPG signal'
-          : s.usable
-              ? 'bpm · ${s.quality} signal'
-              : 'Signal ${s.quality}',
-    );
-  }
 }
 
 /// Averages, charts, distance correction and export of one run.
@@ -261,18 +243,10 @@ class RunSummaryPage extends StatelessWidget {
               ),
             ],
             children: [
-              Row(
-                children: [
-                  ActivityBadge(
-                    run.interrupted
-                        ? 'Run recovered'
-                        : run.automatic
-                            ? 'Started automatically'
-                            : 'Started manually',
-                    warning: run.interrupted,
-                  ),
-                ],
-              ),
+              if (run.interrupted)
+                const Row(
+                  children: [ActivityBadge('Run recovered', warning: true)],
+                ),
               Text(
                 '${activityDate(run.startedAt)}, ${activityTime(run.startedAt)} · ${runDuration(stats.seconds)}',
                 style:
@@ -302,6 +276,11 @@ class RunSummaryPage extends StatelessWidget {
                                 ? 'Corrected by you · estimate ${runDistance(stats.estimatedDistanceM)}'
                                 : 'Estimated from steps · tap to correct',
                           ),
+                          const SizedBox(height: 2),
+                          ActivityCaption(
+                            '${runDistance(stats.runningDistanceM)} running · '
+                            '${runDistance(stats.walkingDistanceM)} walking',
+                          ),
                         ],
                       ),
                     ),
@@ -314,52 +293,36 @@ class RunSummaryPage extends StatelessWidget {
                 children: [
                   Expanded(
                     child: ActivityMetric(
-                      'Average pace',
+                      'Total pace',
                       runPace(stats.paceSecondsPerKm),
-                      detail: 'Over the whole run',
+                      detail: 'Running and walking',
                     ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: ActivityMetric(
-                      'Running time',
-                      runDuration(stats.runningSeconds),
-                      detail: 'Without walking breaks',
+                      'Running pace',
+                      runPace(stats.runningPaceSecondsPerKm),
+                      detail: 'Running parts only',
                     ),
                   ),
                 ],
               ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: ActivityMetric(
-                      'Cadence',
-                      stats.cadenceSpm == null
-                          ? '—'
-                          : '${stats.cadenceSpm!.round()}',
-                      detail: 'Average steps/min running',
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: ActivityMetric(
-                      'Heart rate',
-                      stats.heartRateBpm == null
-                          ? '—'
-                          : '${stats.heartRateBpm!.round()}',
-                      detail: stats.maxHeartRateBpm == null
-                          ? 'No usable PPG signal'
-                          : 'Average bpm · max ${stats.maxHeartRateBpm!.round()}',
-                    ),
-                  ),
-                ],
-              ),
-              ActivityMetric(
-                'Steps',
-                '${stats.steps}',
-                detail:
-                    '${stats.runningSteps} running · ${stats.steps - stats.runningSteps} walking',
+              RunBreakdownCard(stats: stats),
+              if (run.trimmedStartSeconds > 0 || run.trimmedEndSeconds > 0)
+                ActivityCaption(
+                  'Not counted: ${runDuration(run.trimmedStartSeconds)} before '
+                  'your first and ${runDuration(run.trimmedEndSeconds)} after '
+                  'your last running stretch.',
+                ),
+              if (stats.splits.isNotEmpty) RunSplitsCard(stats: stats),
+              RunInsightsCard(stats: stats),
+              RunComparisonCard(
+                comparison: RunComparison.of(
+                  run,
+                  [for (final s in c.sessions) ...s.runs],
+                ),
+                stats: stats,
               ),
               _RunChart(
                 title: 'Pace',
@@ -379,19 +342,11 @@ class RunSummaryPage extends StatelessWidget {
                 value: (p) => p.cadenceSpm,
                 label: (v) => v.round().toString(),
               ),
-              _RunChart(
-                title: 'Heart rate',
-                unit: 'bpm · only windows with a usable PPG signal',
-                points: stats.points,
-                value: (p) => p.heartRateBpm,
-                label: (v) => v.round().toString(),
-              ),
               const ActivityCaption(
                 'Distance and pace come from steps × step length, because the '
                 'earable cannot measure position. Correcting the distance also '
-                'adjusts your step length for future runs. Heart rate is '
-                'rejected while the PPG signal is disturbed by motion, which '
-                'is common while running.',
+                'adjusts your step length for future runs. Walking time also '
+                'contains standing between running stretches.',
               ),
             ],
           );
@@ -413,12 +368,312 @@ class RunSummaryPage extends StatelessWidget {
     final end =
         run.endedAt == null ? '' : ' · ended ${activityTime(run.endedAt!)}';
     return switch (run.endReason) {
-      'auto' => 'Ended automatically after 4 minutes without running$end',
+      // Runs from before automatic stopping was removed.
+      'auto' => 'Ended automatically$end',
       'session' => 'Ended with the session$end',
       _ => run.interrupted
           ? 'Recovered after interruption$end'
           : 'Stopped manually$end',
     };
+  }
+}
+
+/// Side-by-side running and walking figures of a finished run.
+class RunBreakdownCard extends StatelessWidget {
+  const RunBreakdownCard({super.key, required this.stats});
+  final RunStats stats;
+
+  @override
+  Widget build(BuildContext context) {
+    String percent(double share) => '${(share * 100).round()} %';
+    String cadence(double? spm) => spm == null ? '—' : '${spm.round()} /min';
+    TableRow row(String label, String running, String walking) => TableRow(
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: ActivityCaption(label),
+            ),
+            for (final value in [running, walking])
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text(
+                  value,
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+          ],
+        );
+    const header = TextStyle(fontWeight: FontWeight.w700);
+    return ActivityCard(
+      child: Table(
+        columnWidths: const {
+          0: FlexColumnWidth(1.1),
+          1: FlexColumnWidth(),
+          2: FlexColumnWidth(),
+        },
+        defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+        children: [
+          const TableRow(
+            children: [
+              SizedBox.shrink(),
+              Text('Running', textAlign: TextAlign.right, style: header),
+              Text('Walking', textAlign: TextAlign.right, style: header),
+            ],
+          ),
+          row(
+            'Share of time',
+            percent(stats.runningShare),
+            percent(1 - stats.runningShare),
+          ),
+          row(
+            'Time',
+            runDuration(stats.runningSeconds),
+            runDuration(stats.walkingSeconds),
+          ),
+          row(
+            'Steps',
+            '${stats.runningSteps}',
+            '${stats.walkingSteps}',
+          ),
+          row(
+            'Share of steps',
+            percent(stats.runningStepShare),
+            percent(1 - stats.runningStepShare),
+          ),
+          row(
+            'Distance',
+            runDistance(stats.runningDistanceM),
+            runDistance(stats.walkingDistanceM),
+          ),
+          row(
+            'Cadence',
+            cadence(stats.runningCadenceSpm),
+            cadence(stats.walkingCadenceSpm),
+          ),
+          row(
+            'Pace',
+            runPace(stats.runningPaceSecondsPerKm),
+            runPace(stats.walkingPaceSecondsPerKm),
+          ),
+          row(
+            'Step length',
+            runStepLength(stats.runningStepLengthM),
+            runStepLength(stats.walkingStepLengthM),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A titled card with label/value rows.
+class _RunFactsCard extends StatelessWidget {
+  const _RunFactsCard({
+    required this.title,
+    required this.rows,
+    this.note,
+  });
+  final String title;
+  final List<(String, String)> rows;
+  final String? note;
+
+  @override
+  Widget build(BuildContext context) => ActivityCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            for (final (label, value) in rows)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(
+                  children: [
+                    Expanded(child: ActivityCaption(label)),
+                    const SizedBox(width: 8),
+                    // Long values (e.g. pace changes) wrap instead of
+                    // overflowing on narrow phones.
+                    Flexible(
+                      child: Text(
+                        value,
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            if (note != null) ...[
+              const SizedBox(height: 6),
+              ActivityCaption(note!),
+            ],
+          ],
+        ),
+      );
+}
+
+/// Time per kilometre.
+class RunSplitsCard extends StatelessWidget {
+  const RunSplitsCard({super.key, required this.stats});
+  final RunStats stats;
+
+  @override
+  Widget build(BuildContext context) {
+    final splits = stats.splits;
+    final full = splits.where((s) => s.distanceM >= 1000).toList();
+    final fastest = full.isEmpty
+        ? null
+        : full.map((s) => s.paceSecondsPerKm).reduce(math.min);
+    return _RunFactsCard(
+      title: 'Splits',
+      rows: [
+        for (var i = 0; i < splits.length; i++)
+          (
+            splits[i].distanceM >= 1000
+                ? 'Km ${i + 1}'
+                : 'Last ${runDistance(splits[i].distanceM)}',
+            '${runPace(splits[i].paceSecondsPerKm)}'
+                '${splits[i].distanceM >= 1000 && splits[i].paceSecondsPerKm == fastest && full.length > 1 ? ' · fastest' : ''}',
+          ),
+      ],
+      note: 'Walking in between is included. Distance is estimated from '
+          'steps, so splits are only as exact as the distance.',
+    );
+  }
+}
+
+/// Breaks, first vs. second half, cadence steadiness and running form.
+class RunInsightsCard extends StatelessWidget {
+  const RunInsightsCard({super.key, required this.stats});
+  final RunStats stats;
+
+  @override
+  Widget build(BuildContext context) {
+    final first = stats.firstHalf, second = stats.secondHalf;
+    String change(double? a, double? b) {
+      if (a == null || b == null || a == 0) return '';
+      final percent = (b - a) / a * 100;
+      if (percent.abs() < 0.5) return ' (same)';
+      return ' (${percent > 0 ? '+' : ''}${percent.toStringAsFixed(0)} %)';
+    }
+
+    String ms(double? seconds) =>
+        seconds == null ? '—' : '${(seconds * 1000).round()} ms';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _RunFactsCard(
+          title: 'Breaks',
+          rows: [
+            ('Walking breaks', '${stats.walkBreaks}'),
+            if (stats.walkBreaks > 0) ...[
+              ('Total break time', runDuration(stats.walkBreakSeconds)),
+              ('Longest break', runDuration(stats.longestWalkBreakSeconds)),
+            ],
+            (
+              'Longest running stretch',
+              runDuration(stats.longestRunningStretchSeconds),
+            ),
+          ],
+          note: 'Measured in 5 s steps.',
+        ),
+        const SizedBox(height: 12),
+        _RunFactsCard(
+          title: 'First vs. second half',
+          rows: [
+            if (first != null && second != null) ...[
+              (
+                'Running pace',
+                '${runPaceValue(first.paceSecondsPerKm)} → '
+                    '${runPace(second.paceSecondsPerKm)}',
+              ),
+              (
+                'Running cadence',
+                '${first.cadenceSpm.round()} → ${second.cadenceSpm.round()}'
+                    '${change(first.cadenceSpm, second.cadenceSpm)}',
+              ),
+            ] else
+              ('Halves', 'Not enough running'),
+            (
+              'Cadence steadiness',
+              stats.cadenceVariation == null
+                  ? '—'
+                  : '± ${(stats.cadenceVariation! * 100).toStringAsFixed(1)} %',
+            ),
+          ],
+          note: 'A dropping cadence late in a run can be a sign of fatigue. '
+              'Steadiness is the variation between 5 s stretches of running.',
+        ),
+        const SizedBox(height: 12),
+        _RunFactsCard(
+          title: 'Running form',
+          rows: [
+            ('Ground contact time', ms(stats.contactSeconds)),
+            ('Flight time', ms(stats.flightSeconds)),
+          ],
+          note: 'Estimated from head motion per running step. Tuned on one '
+              'run against a Garmin running sensor; treat as a rough value.',
+        ),
+      ],
+    );
+  }
+}
+
+/// This run against the average of earlier runs.
+class RunComparisonCard extends StatelessWidget {
+  const RunComparisonCard({
+    super.key,
+    required this.comparison,
+    required this.stats,
+  });
+  final RunComparison comparison;
+  final RunStats stats;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = comparison;
+    if (c.previousRuns == 0) {
+      return const _RunFactsCard(
+        title: 'Compared with earlier runs',
+        rows: [],
+        note: 'This is your first run with running. Later runs will be '
+            'compared with it.',
+      );
+    }
+    String cadence(double? spm) => spm == null ? '—' : '${spm.round()}';
+    return _RunFactsCard(
+      title: 'Compared with earlier runs',
+      rows: [
+        if (c.longestDistance)
+          ('Longest run so far', runDistance(stats.distanceM)),
+        if (c.fastestRunningPace)
+          (
+            'Fastest running pace so far',
+            runPace(stats.runningPaceSecondsPerKm),
+          ),
+        (
+          'Distance',
+          '${runDistance(stats.distanceM)} · Ø '
+              '${((c.averageDistanceM ?? 0) / 1000).toStringAsFixed(2)}',
+        ),
+        (
+          'Running pace',
+          '${runPaceValue(stats.runningPaceSecondsPerKm)} · '
+              'Ø ${runPace(c.averageRunningPaceSecondsPerKm)}',
+        ),
+        (
+          'Running cadence',
+          '${cadence(stats.runningCadenceSpm)} · '
+              'Ø ${cadence(c.averageRunningCadenceSpm)} /min',
+        ),
+      ],
+      note: 'Ø = average of your ${c.previousRuns} earlier '
+          '${c.previousRuns == 1 ? 'run' : 'runs'} stored on this phone.',
+    );
   }
 }
 
@@ -604,8 +859,7 @@ class ActivityRunList extends StatelessWidget {
                 ),
                 subtitle: ActivityCaption(
                   '${runDuration(session.runs[i].stats.seconds)} · '
-                  '${runPace(session.runs[i].stats.paceSecondsPerKm)}'
-                  '${session.runs[i].automatic ? ' · auto' : ''}',
+                  '${runPace(session.runs[i].stats.paceSecondsPerKm)}',
                 ),
                 trailing: Text(
                   runDistance(session.runs[i].stats.distanceM),
@@ -632,6 +886,13 @@ String runDuration(double seconds) {
 }
 
 String runDistance(double meters) => '${(meters / 1000).toStringAsFixed(2)} km';
+
+String runStepLength(double? meters) =>
+    meters == null ? '—' : '${meters.toStringAsFixed(2)} m';
+
+/// Pace without the unit, for "a → b /km" style values.
+String runPaceValue(double? secondsPerKm) =>
+    runPace(secondsPerKm).replaceAll(' /km', '');
 
 String runPace(double? secondsPerKm) {
   if (secondsPerKm == null || !secondsPerKm.isFinite) return '—';

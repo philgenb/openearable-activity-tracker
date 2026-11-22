@@ -2,9 +2,86 @@
 
 Neueste Einträge oben. Format siehe [README](README.md#journal-eintrag).
 
+## 2026-11-22: Lauf-Code aufgeräumt
+
+**Was:** Reste des automatischen Starts und Stopps (`RunRecord.automatic`, `secondsSinceRunning`, `trim` mit Sonderfällen) entfernt, `RunBin.runningSteps` in `flightSteps` umbenannt, `stopRun()` gibt den gespeicherten Lauf zurück, CSV-Spalte `automatic` entfernt. Details in [laufen.md](algorithmen/laufen.md#änderung-22112026-aufräumen-des-lauf-codes).
+
+**Warum:** Toter Code seit dem 19.11. und ein doppelt belegter Name. Die Erkennung selbst ist unverändert.
+
+**Ergebnis:** `flutter analyze` ohne Befund, alle 246 Tests bestehen.
+
+## 2026-11-20: Weitere Auswertungen des Laufs
+
+**Was:** Zusammenfassung um Schrittlänge, Kilometer-Splits, Gehpausen, erste gegen zweite Hälfte, Gleichmäßigkeit der Kadenz, Bodenkontakt- und Flugzeit und den Vergleich mit früheren Läufen erweitert. Details in [laufen.md](algorithmen/laufen.md#änderung-20112026-weitere-auswertungen-des-laufs).
+
+**Warum:** Wunsch des Teams. Bodenkontakt und Flugzeit gewählt, weil der Garmin-Laufsensor dafür eine Referenz liefert. Nicht gewählt: vertikale Kopfbewegung und Höhenmeter (Barometer).
+
+**Ergebnis:** 6-km-Lauf vom 19.11., eine Person, 100 Hz, Garmin als Referenz: Bodenkontakt 206 ms (Garmin 206 ms, Schwelle darauf angepasst, keine Validierung), Flugzeit 150 ms (Garmin etwa 154 ms). Dabei gefunden: Die Laufkadenz fiel scheinbar um 6 %, weil später im Lauf weniger Schritte eine Flugphase zeigten. Laufschritte sind jetzt alle Schritte in Laufzeit; Laufkadenz 168,6/min (Garmin 168). `flutter analyze` ohne Befund, alle 246 Tests bestehen, Ansicht bei 320 px geprüft, APK gebaut.
+
+**Offen:** Bodenkontakt und Flugzeit an weiteren Personen und Läufen prüfen; Live-Test auf dem Gerät.
+
+## 2026-11-20: Laufen aufzeichnen ohne Live-Entscheidung, Aufteilung Laufen/Gehen
+
+**Was:** Live-Ansicht zeigt nur noch „Recording“ und Werte seit dem Start, kein „Waiting for running steps“ oder „Not running“. Gekürzt wird erst beim Stopp, die abgeschnittene Zeit wird gespeichert und angezeigt. Zusammenfassung mit Gesamt- und Laufpace und einer Tabelle Laufen/Gehen (Zeitanteil, Zeit, Schritte, Schrittanteil, Distanz, Kadenz, Pace). Eine Aufnahme ohne Laufen wird ganz gespeichert statt verworfen. Details in [laufen.md](algorithmen/laufen.md#änderung-20112026-aufnahme-ohne-live-entscheidung-aufteilung-laufengehen).
+
+**Warum:** Wunsch des Teams nach dem 6-km-Lauf, bei dem die Live-Anzeige wie eine Pause wirkte. Verworfen: Gehaufnahmen verwerfen, schon live kürzen.
+
+**Ergebnis:** Dabei gefunden: Ein reiner Gehabschnitt am Ende blieb wegen der Verzögerung des Klassifikators im Lauf. Ein Abschnitt zählt jetzt nur mit Laufzeit und Laufschritt als Laufen. `flutter analyze` ohne Befund, alle 241 Tests bestehen, Ansicht bei 320 px geprüft.
+
+**Offen:** Live auf dem Gerät noch nicht getestet.
+
+## 2026-11-19: Herzfrequenz aus dem Activity Tracker entfernt
+
+**Was:** PPG-Stream, `PpgFilter`, Anzeige, Statistik und Export der Herzfrequenz im Activity Tracker entfernt. Heart-Tracker-App unverändert. Details in [laufen.md](algorithmen/laufen.md#änderung-19112026-herzfrequenz-entfernt).
+
+**Warum:** Beim Laufen kein brauchbarer Wert (Vergleich mit Brustgurt, siehe nächster Eintrag), falsche „good“-Werte sind schlimmer als keine. Verworfen: nur ausblenden und weiter aufzeichnen.
+
+**Ergebnis:** `flutter analyze` ohne Befund, alle 241 Tests bestehen. Ältere Sessions mit Herzfrequenz werden weiter gelesen.
+
+**Offen:** Ob ohne PPG-Stream weniger Datenlücken auftreten; Herzfrequenz-Alternativen (Brustgurt per Bluetooth, Mikrofon) erst nach Messung in Ruhe.
+
+## 2026-11-19: Herzfrequenz beim Laufen gegen Brustgurt
+
+**Was:** Herzfrequenz des OpenEarable beim 6-km-Lauf mit dem Brustgurt der Garmin-Uhr verglichen, live und aus dem Roh-PPG. Details in [laufen.md](algorithmen/laufen.md#auswertung-19112026-herzfrequenz-gegen-brustgurt).
+
+**Warum:** Die App zeigt beim Laufen Herzfrequenz an; bisher ohne jede Referenz.
+
+**Ergebnis:** Eine Person, PPG 50 Hz, etwa 39 min, Brustgurt meist 165–180 bpm. Live: 99,6 % der Schätzungen verworfen, die 10 akzeptierten lagen bei 51–56 bpm (Fehler etwa −120 bpm), alle während kurzer Stopps. Im Roh-PPG dominiert die Schrittbewegung (Doppelschritt- oder Schrittfrequenz in über 95 % der Fenster), der Puls liegt nur 5–10 bpm über der Kadenz. Eine einfache Bewegungskompensation mit der IMU brachte keine Verbesserung (0–1 % Treffer innerhalb 5 bpm).
+
+Replay durch den unveränderten `PpgFilter` mit den Einstellungen der Heart-Tracker-App (Beschleunigung 50 Hz) ergibt dasselbe; ohne Bewegungsdaten meldet der Filter „good“, misst aber den Doppelschritt (Median 85 bpm).
+
+**Offen:** Messung in Ruhe und beim Gehen mit Brustgurt; beide Ohrstöpsel (bisher nur links aufgenommen); Sitz des Earables; ob die App beim Laufen die Herzfrequenz überhaupt anzeigen soll.
+
+## 2026-11-19: 6-km-Lauf draußen, Schrittzähler setzte beim Laufen aus
+
+**Was:** Erster Lauf draußen mit Garmin-Uhr als Referenz ausgewertet. Zwei Fehler im Schrittzähler behoben: Nach einer Datenlücke über 0,12 s wartete die Engine auf 1,5 s Stillstand, und jedes bei ±2 g abgeschnittene Sample setzte den Schrittzähler zurück. Außerdem auf Wunsch des Teams den automatischen Start und Stopp eines Laufs entfernt, Läufe werden nur noch manuell gestartet und beendet. Details in [schrittzaehler.md](algorithmen/schrittzaehler.md#änderung-19112026-kein-stillstand-nach-datenlücken-übersteuerung-beim-laufen) und [laufen.md](algorithmen/laufen.md#änderung-19112026-nur-noch-manueller-start-und-stopp).
+
+**Warum:** Der Lauf wirkte in der App auf den ersten 1,5 km pausiert und pausierte danach mehrmals. Die Sensordaten waren fast lückenlos, aber die App zählte in 14 von 39 Minuten keinen Schritt. Ursache war eine einzelne Lücke von 0,21 s nach 13 s, danach wartete die Engine auf Stillstand. Alle drei Stopps während des Laufs (Garmin dafür jeweils pausiert) entstanden, weil die App zum Kalibrieren Stillstand verlangte. Der Auto-Start und -Stopp war nicht die Ursache, wird aber trotzdem entfernt, weil ein scheinbar zufällig startender oder endender Lauf schwer nachvollziehbar ist. Verworfen: Lückengrenze anheben, bei langen Lücken doch neu kalibrieren, Auto-Zeiten nur verlängern.
+
+**Ergebnis:** Eine Person, OpenEarable 2.0 links, 100 Hz, 6 km in etwa 39 min, Referenz Garmin (6504 Schritte, 6012 m). Live: 2541 Schritte im Lauf, 1357 s Laufzeit. Replay mit Änderungen: 6486 Schritte (−0,3 %), 2256 s als Laufen erkannt, Distanz 6361 m (+5,8 %, ohne Kalibrierung der Schrittlänge). Ältere Aufnahmen zählen unverändert. Alle 242 Tests bestehen. Abbildung: [figures/outside6k_step_rate.png](figures/outside6k_step_rate.png).
+
+**Offen:**
+
+- Live-Test mit der neuen Version steht aus.
+- Nur eine Person und ein Lauf. Weitere Läufe mit anderen Personen und Tempi.
+- Ob abgeschnittene Samples beim Gehen (Stampfen) jetzt Fehlzählungen erzeugen, ist ungetestet.
+
+## 2026-11-19: Laufen wurde live nie erkannt, doppelte Zeitstempel
+
+**Was:** `RunTracker` überspringt Samples, deren Sensorzeit nicht vorrückt, statt sie als Lücke zu behandeln. Details in [algorithmen/laufen.md](algorithmen/laufen.md#änderung-19112026-doppelte-zeitstempel).
+
+**Warum:** Beim Test in der App zählten die Schritte, die Laufzeit blieb aber bei 0:00. Eine Recorder-Aufnahme eines Indoor-Laufs zeigt klare Flugphasen (31 von 36 Schritten unter 3 m/s²), im Replay wird Laufen erkannt. Die Schwelle war also nicht die Ursache. Der Schrittzähler überspringt doppelte Zeitstempel, der `RunTracker` verwarf bei jedem davon seine Schritte. Verworfen: Schwelle anheben, Formmerkmale der Flugphase (beides ohne Bedarf in den Daten).
+
+**Ergebnis:** Eine Person, drinnen auf Socken, OpenEarable 2.0 links, Recorder mit 50 Hz, 20 s, 19.11.2026, ohne Referenz. Neuer Test mit Duplikaten alle 0,3 s schlägt ohne die Änderung fehl, mit ihr nicht. Alle 100 Activity-Tracker-Tests bestehen.
+
+**Offen:**
+
+- Ursache noch nicht am Export der Activity-Tracker-Session bestätigt, nur aus Symptom und Code abgeleitet. Nächster Live-Test zeigt es.
+- Beim Wenden im Raum fällt die Schrittkette alle etwa 3,5 s kurz ab.
+
 ## 2026-11-19: Laufen als Übung, automatisch erkannt
 
-**Was:** Neue Laufen-Funktion im Activity Tracker, Details in [algorithmen/laufen.md](algorithmen/laufen.md). Manuell startbar, startet nach 4 Minuten Laufen automatisch (rückdatiert) und endet nach 4 Minuten ohne Laufen. Gehen am Anfang und Ende wird abgeschnitten, Gehen dazwischen zählt mit. Erfasst werden Laufzeit, Distanz, Pace, Kadenz und Herzfrequenz, als Mittelwerte und Verläufe in der Zusammenfassung. Die Distanz lässt sich korrigieren und kalibriert die Schrittlänge für spätere Läufe. Export: Zeitachse der Läufe, Herzfrequenz und Roh-PPG als CSV. Alle Schritte zählen weiter im Schrittzähler. Der Bildschirm bleibt während einer Session an. Dabei gefunden und behoben: Nach dem Laufen wurden keine Gehschritte mehr gezählt ([Schrittzähler](algorithmen/schrittzaehler.md#änderung-19112026-schwelle-sinkt-nach-dem-laufen-wieder)).
+**Was:** Neue Laufen-Funktion im Activity Tracker, Details in [algorithmen/laufen.md](algorithmen/laufen.md). Manuell startbar, startet nach 2 Minuten Laufen automatisch (rückdatiert) und endet nach 4 Minuten ohne Laufen. Gehen am Anfang und Ende wird abgeschnitten, Gehen dazwischen zählt mit. Erfasst werden Laufzeit, Distanz, Pace, Kadenz und Herzfrequenz, als Mittelwerte und Verläufe in der Zusammenfassung. Die Distanz lässt sich korrigieren und kalibriert die Schrittlänge für spätere Läufe. Export: Zeitachse der Läufe, Herzfrequenz und Roh-PPG als CSV. Alle Schritte zählen weiter im Schrittzähler. Der Bildschirm bleibt während einer Session an. Dabei gefunden und behoben: Nach dem Laufen wurden keine Gehschritte mehr gezählt ([Schrittzähler](algorithmen/schrittzaehler.md#änderung-19112026-schwelle-sinkt-nach-dem-laufen-wieder)).
 
 **Warum:** Laufen wird an der Flugphase erkannt: Pro Laufschritt fällt die gesamte Beschleunigung unter 3 m/s², beim Gehen nie. Die Distanz kommt aus Schritten × Schrittlänge, weil das Earable keine Position kennt. Verworfen: GPS des Handys (Berechtigung, neue Abhängigkeit, geht nicht drinnen oder auf dem Laufband) und ein Hintergrunddienst (viel nativer Code). Die Herzfrequenz nutzt den vorhandenen Filter der Heart-Tracker-App, aber mit der 100-Hz-Beschleunigung als Bewegungsreferenz, weil 50 Hz die Sprunghöhe unbrauchbar machen würden.
 

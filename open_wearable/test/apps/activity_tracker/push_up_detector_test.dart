@@ -231,12 +231,12 @@ void main() {
     r.hold(1);
     expect(r.repetitions, 1);
   });
-  test('a data gap discards a partial cycle and requires calibration', () {
+  test('a data gap discards a partial cycle but keeps the calibration', () {
     final r = _PushUpReplay()..start();
     r.move(-0.16, 0.9);
     r.time += 1;
     r.sample(0);
-    expect(r.engine.calibrated, isFalse);
+    expect(r.engine.calibrated, isTrue);
     r.move(0.16, 0.9);
     r.hold(3);
     expect(r.repetitions, 0);

@@ -61,13 +61,18 @@ class ActivityEngine {
     _calibrationSum = MotionVector.zero;
     _calibrationSeconds = 0;
     _calibrationSamples = 0;
+    _resetMotion();
+    phase = 'Stand still briefly';
+  }
+
+  /// Discards partial movements of all detectors, keeping the calibration.
+  void _resetMotion() {
     _smooth = 0;
     movement = 0;
     _steps.reset();
     _reps.reset();
     _pushUps.reset();
     _jumps.reset();
-    phase = 'Stand still briefly';
   }
 
   /// Switching modes discards incomplete cycles and provisional steps.
@@ -94,16 +99,16 @@ class ActivityEngine {
     final previousTime = _lastTime;
     final dt = previousTime == null ? 0.01 : s.seconds - previousTime;
     // Duplicate/out-of-order packets must not advance any detector.
-    if (dt <= 0) {
-      if (dt < -0.5) {
-        recalibrate();
-        quality = 'Sensor clock restarted · stand still';
-      }
+    if (dt <= 0 && dt >= -0.5) return const ActivityUpdate();
+    if (previousTime != null && (dt < -0.5 || dt > 0.12)) {
+      // Gap or clock restart: drop partial movements but keep the gravity
+      // calibration. Requiring a new still window here stopped all counting
+      // during a run after a single 0.2 s BLE gap; the complementary filter
+      // below re-aligns the gravity direction while moving.
+      _resetMotion();
+      _lastTime = s.seconds;
+      quality = dt < 0 ? 'Sensor clock restarted' : 'Data gap';
       return const ActivityUpdate();
-    }
-    if (previousTime != null && dt > 0.12) {
-      recalibrate();
-      quality = 'Data gap · stand still to resume';
     }
     _lastTime = s.seconds;
     final magnitude = s.acceleration.length;
@@ -160,7 +165,7 @@ class ActivityEngine {
     if (kind == ActivityKind.steps) {
       phase = 'Tracking steps';
       var count = 0;
-      if (_jumps.inMotion || clipped) {
+      if (_jumps.inMotion) {
         _steps.reset();
       } else {
         count = _steps.add(s.seconds, _smooth, tiltRate, dt);

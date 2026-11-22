@@ -15,24 +15,33 @@ phone screens on the core page of the [approved Figma file](https://www.figma.co
 4. Jump test detects take-off/free flight/landing and displays an estimated
    height only when the timing and signal pass the quality checks. Jumps can
    also be detected between exercises after a still preparation period.
-5. Pause/resume preserves confirmed counts. Disconnects and data gaps discard
-   incomplete movements and require still calibration before counting resumes.
+5. Pause/resume preserves confirmed counts. Disconnects require still
+   calibration before counting resumes. Short data gaps inside the stream only
+   discard incomplete movements and keep the calibration, so counting continues
+   while running.
 6. End the session from the overview menu. History, reference trials, JSON and
    CSV exports are available in Sessions. Leaving the mini-app does not end an
    active session; leaving readiness without starting releases its sensors.
    The app tile also opens without a connected wearable, so history and an
    interrupted session remain accessible offline.
-7. Running is started from the overview card, or automatically after 2 minutes
-   of continuous running (backdated to the start of the running). It stops
-   manually or after 4 minutes without running. Walking before the first and
-   after the last running step is trimmed; walking in between counts. Steps
-   keep counting during a run. Exercise sets are disabled while a run is
-   active. The run summary shows time, running time, distance, pace, cadence,
-   heart rate and charts; the estimated distance can be corrected there.
+7. Running is started from the overview card and stopped manually; there is
+   no automatic start or stop. Recording starts immediately and the live view
+   shows totals since the start; running or walking does not change anything
+   while recording. On stop, walking and standing before the first and after
+   the last running stretch are trimmed (the trimmed time is kept and shown);
+   walking in between counts. A recording without running is kept whole.
+   Steps keep counting during a run. Exercise sets are disabled while a run is
+   active. The run summary splits time, steps, distance, cadence, pace and
+   step length into running and walking, shows total and running pace,
+   kilometre splits, walking breaks, first vs. second half, cadence
+   steadiness, estimated ground contact and flight time, a comparison with
+   earlier runs, charts, and lets the user correct the estimated distance. Heart rate was
+   removed: the ear PPG gave no usable values while running (compared with a
+   chest strap).
 
 There is no ML, automatic exercise selection, stairs classifier or microphone
-processing in this implementation. The user selects exercises; only running is
-recognised automatically.
+processing in this implementation. The user selects exercises and starts runs; within a run, running and walking
+are told apart automatically.
 
 **Execution boundary:** tracking is continuous while the application is in the
 foreground. The screen is kept awake during a session (`wakelock_plus`) and
@@ -42,15 +51,11 @@ calibration. The host does not shut down IMU sensors for an active session.
 
 ## Architecture
 
-- `models/run_tracker.dart`: pure Dart running classification, automatic
-  start/stop and the 5 s run timeline. `RunRecord`/`RunStats` in
-  `models/activity_models.dart` derive distance, pace, cadence and heart rate.
+- `models/run_tracker.dart`: pure Dart running classification and the 5 s
+  run timeline. `RunRecord`/`RunStats` in
+  `models/activity_models.dart` derive distance, pace and cadence.
 - `models/activity_engine.dart`: pure Dart, causal algorithms, independent of
   Flutter/BLE/UI. Inputs use m/s², rad/s and sensor seconds.
-- `services/activity_sensor_source.dart`: optionally streams the PPG sensor at
-  ~50 Hz and runs the Heart Tracker's `PpgFilter` with this source's 100 Hz
-  acceleration as motion reference (the IMU rate is never lowered). Heart rate
-  is optional; a missing PPG sensor does not affect motion tracking.
   It also verifies units, converts timestamps
   using each sensor's exponent (OE2 uses microseconds), joins batched IMU streams
   by timestamp, selects a streaming rate near 100 Hz and reconnects by device ID.
@@ -73,13 +78,17 @@ calibration. The host does not shut down IMU sensors for an active session.
 
 Still calibration estimates gravity direction and magnitude. A complementary
 filter propagates direction with the gyroscope and slowly corrects near 1 g.
-Vertical acceleration is smoothed causally. Missing/invalid data, gaps above
-120 ms and clock restarts reset partial states without changing totals.
+Vertical acceleration is smoothed causally. Invalid data requires a new still
+calibration. Gaps above 120 ms and clock restarts reset partial states without
+changing totals and keep the calibration: a single 0.2 s BLE gap used to stop
+all counting during a run until the user stood still.
 
 Steps use peak prominence, an adaptive amplitude threshold, a 280 ms refractory
 period, plausible 0.28–1.5 second intervals and a regular three-peak confirmation
 window. The first three steps are credited together. One/two-step bouts can be
-missed. Isolated peaks and strong head rotations are suppressed. This is a
+missed. Isolated peaks and strong head rotations are suppressed. Samples clipped
+at the ±2 g range (heel strikes while running) still feed the step detector; a
+clipped peak is flattened but remains a peak. This is a
 heuristic starting point: head motions resembling gait can still cause errors.
 
 Squats use bounded integration of projected acceleration as a motion proxy.
@@ -90,7 +99,8 @@ continuous cycles also compare speed and duration of both phases. This alternate
 comparison is disabled after a hold so waiting cannot complete a partial return.
 The minimum proxy excursion is 0.015 m, not a physical depth measurement.
 Local movement rejection keeps the set ready without another starting-pose hold;
-data gaps, pauses and mode changes still require fresh calibration. See
+pauses and mode changes still require fresh calibration, data gaps discard the
+current repetition. See
 `models/push_up_detector.dart`.
 
 These are heuristic motion proxies, not measured exercise depth or a form-quality
@@ -110,10 +120,8 @@ acceleration fell below 3 m/s² (flight phase) since the previous step. The
 person is running when at least 4 steps in the last 6 s include ≥ 60 % running
 steps and the last step is at most 1.5 s old. Distance is running steps × 1.0 m
 plus walking steps × 0.7 m, times a personal factor learnt from user
-corrections (0.5–2.0). Heart rate uses only estimates rated fair or good; the
-PPG filter rejects windows with strong motion, so gaps while running are
-expected, and cadence lies in the heart-rate band. Distance, pace and heart rate
-are unvalidated. Details: `docs/algorithmen/laufen.md` in the repository root.
+corrections (0.5–2.0). Distance and pace are checked against one outdoor run
+only. Details: `docs/algorithmen/laufen.md` in the repository root.
 
 Synthetic replay tests verify implementation behavior, **not real-world
 accuracy**. No earable hardware or participant dataset was available during
@@ -141,8 +149,7 @@ error. Export includes trial identities, result labels and capture times.
 Automatic exercise-classification accuracy is outside this manual-mode scope.
 
 Each session export contains metadata JSON (including runs and their 5 s
-timeline), a run timeline CSV (`_runs.csv`) when runs exist, heart-rate and raw
-PPG CSVs (`_heart_rate.csv`, `_ppg.csv`) when the wearable streamed PPG,
+timeline), a run timeline CSV (`_runs.csv`) when runs exist,
 reference-trials CSV and raw IMU
 CSV with sensor timestamps, SI values, mode, pause/calibration status and event
 deltas. Metadata includes the starting gravity calibration, and the raw trace
@@ -154,7 +161,10 @@ Replay the same live algorithms with:
 dart run tool/replay_activity_trace.dart /path/to/session.csv
 ```
 
-The replay output also lists automatically detected runs (`automaticRuns`).
+The replay treats the whole trace as one manual run (`runs`). Data gaps keep
+the gravity calibration, so replay counts steps even where the live app was
+still waiting for a still window. `--steps-csv <dir>` writes the sensor time of
+every replayed step to `<dir>/<trace>_steps.csv`.
 
 Validation commands:
 

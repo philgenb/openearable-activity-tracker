@@ -40,8 +40,6 @@ class MemoryActivityStorage extends ActivityStorage {
 class ReplayActivitySource implements ActivitySensorSource {
   final data = StreamController<MotionSample>.broadcast(sync: true);
   final status = StreamController<String?>.broadcast(sync: true);
-  final opticalData = StreamController<OpticalSample>.broadcast(sync: true);
-  final heartRateData = StreamController<HeartRateSample>.broadcast(sync: true);
   double time = 0;
   bool closed = false;
   @override
@@ -50,10 +48,6 @@ class ReplayActivitySource implements ActivitySensorSource {
   Stream<MotionSample> get samples => data.stream;
   @override
   Stream<String?> get interruptions => status.stream;
-  @override
-  Stream<OpticalSample> get optical => opticalData.stream;
-  @override
-  Stream<HeartRateSample> get heartRate => heartRateData.stream;
   @override
   Future<void> open(String deviceId) async {
     closed = false;
@@ -91,9 +85,6 @@ class ReplayActivitySource implements ActivitySensorSource {
     }
   }
 
-  void heartRateAt(double bpm, {String quality = 'good'}) =>
-      heartRateData.add(HeartRateSample(time, bpm, quality));
-
   void still([int samples = 200]) {
     for (var i = 0; i < samples; i++) {
       emit(9.80665);
@@ -111,8 +102,6 @@ class ReplayActivitySource implements ActivitySensorSource {
   void dispose() {
     data.close();
     status.close();
-    opticalData.close();
-    heartRateData.close();
   }
 }
 

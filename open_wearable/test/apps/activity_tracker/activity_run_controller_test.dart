@@ -34,43 +34,46 @@ void main() {
     c.dispose();
   });
 
-  test('auto start after 2 min of running, auto stop after 4 min without',
+  test('running and walking neither start nor stop a run on their own',
       () async {
     final (c, source, _) = await _tracking();
-    source.walk(40);
-    source.run(110);
+    source.run(150);
     expect(c.activeRun, isNull);
-    source.run(20);
+    c.startRun();
+    source.run(30);
+    source.walk(300);
     expect(c.activeRun, isNotNull);
-    expect(c.activeRun!.automatic, isTrue);
-    expect(c.runNotice, contains('automatically'));
-    // Live statistics already include the 2 min before the start.
-    expect(c.liveRunStats!.seconds, greaterThan(120));
-    // walk() takes steps at 2 steps/s: 50 s walking, then 260 s walking.
-    source.walk(100);
-    source.run(60);
-    source.walk(520);
-    expect(c.activeRun, isNull);
+    c.stopRun();
     final run = c.current!.runs.single;
-    expect(run.endReason, 'auto');
-    final stats = run.stats;
-    // 130 s + 50 s walking + 60 s running; walking before/after trimmed.
-    expect(stats.seconds, closeTo(130 + 50 + 60, 15));
-    expect(stats.steps - stats.runningSteps, inInclusiveRange(85, 115));
+    expect(run.endReason, 'manual');
+    // Walking after the last running steps is trimmed.
+    expect(run.stats.seconds, closeTo(30, 6));
+    // walk(300) takes 300 steps at 2 steps/s, i.e. 150 s.
+    expect(run.trimmedEndSeconds, closeTo(150, 6));
     c.dispose();
   });
 
-  test('manual run trims walking, keeps steps and records heart rate',
+  test('live stats include everything; a walk-only recording is kept',
       () async {
+    final (c, source, _) = await _tracking();
+    c.startRun();
+    source.walk(80); // 40 s
+    // Nothing is trimmed while recording.
+    expect(c.liveRunStats!.seconds, closeTo(40, 1));
+    expect(c.liveRunStats!.steps, greaterThan(60));
+    c.stopRun();
+    final run = c.current!.runs.single;
+    expect(run.stats.seconds, closeTo(40, 1));
+    expect(run.stats.runningSteps, 0);
+    expect(c.runNotice, contains('No running'));
+    c.dispose();
+  });
+
+  test('manual run trims walking and keeps steps', () async {
     final (c, source, storage) = await _tracking();
     c.startRun();
-    expect(c.activeRun!.automatic, isFalse);
     source.walk(30);
-    for (var i = 0; i < 60; i++) {
-      source.run(1);
-      source.heartRateAt(150 + i / 6);
-    }
-    source.heartRateAt(70, quality: 'bad');
+    source.run(60);
     source.walk(30);
     final steps = c.current!.steps;
     c.stopRun();
@@ -78,24 +81,15 @@ void main() {
     final stats = run.stats;
     // Trimming works on 5 s bins: each end may keep up to one bin of walking.
     expect(stats.seconds, inInclusiveRange(58, 72));
-    expect(stats.heartRateBpm, closeTo(155, 2));
-    expect(stats.maxHeartRateBpm, closeTo(160, 1));
-    expect(stats.cadenceSpm, closeTo(168, 10));
+    expect(stats.runningCadenceSpm, closeTo(168, 10));
+    // walk(30) is 15 s on each side.
+    expect(run.trimmedStartSeconds, closeTo(15, 6));
+    expect(run.trimmedEndSeconds, closeTo(15, 6));
     // Every step stays in the step counter, walking or running.
     expect(c.current!.steps, steps);
     expect(steps, greaterThan(stats.steps));
     c.dispose();
     expect(storage.rawSamples, greaterThan(9000));
-  });
-
-  test('a manual run without running is discarded', () async {
-    final (c, source, _) = await _tracking();
-    c.startRun();
-    source.walk(30);
-    c.stopRun();
-    expect(c.current!.runs, isEmpty);
-    expect(c.runNotice, contains('No running'));
-    c.dispose();
   });
 
   test('exercises are blocked during a run; ending the session ends it',
