@@ -2,6 +2,66 @@
 
 Neueste Einträge oben. Format siehe [README](README.md#journal-eintrag).
 
+## 2026-11-24: Schrittzähler nicht mehr im halben Takt
+
+**Was:** Ein als Ausreißer übersprungener Peak zählt nach, wenn er zwischen zwei Flugphasen liegt. Details in [schrittzaehler.md](algorithmen/schrittzaehler.md#änderung-24112026-kein-halber-takt-beim-loslaufen).
+
+**Warum:** Nach dem Gehen passte nur jeder zweite Laufschritt zur Kadenz, der Schrittzähler blieb bis zu 10 s im halben Takt. Verworfen: größere Toleranz, Umschalten ohne Flugphase.
+
+**Ergebnis:** Replay des 10,6-km-Laufs (eine Person, 100 Hz): 36 statt 20 Schritte beim Loslaufen, bei 36 Flugphasen. Aufnahmen vom 18.11. unverändert. `flutter analyze` ohne Befund, alle 266 Tests bestehen.
+
+**Offen:** Live-Test, langsames Joggen ohne deutliche Flugphase.
+
+## 2026-11-24: Beginn des Laufens korrigiert
+
+**Was:** Zusammen bestätigte Schritte brauchen je eine eigene Flugphase. Bei jedem Wechsel von Gehen auf Laufen wird die Aufzeichnung bis zur ersten Flugphase davor korrigiert. Details in [laufen.md](algorithmen/laufen.md#änderung-24112026-beginn-des-laufens).
+
+**Warum:** Im 10,6-km-Lauf machte eine einzelne Bewegung vor dem Lauf drei Laufschritte, der Zuschnitt begann dadurch etwa 40 s zu früh. Die ersten Laufsekunden fehlten. Verworfen: Rückblick auf 1,0 s begrenzen, Intervall aufteilen, kürzeres Fenster.
+
+**Ergebnis:** Replay (eine Person, 100 Hz, Garmin als Referenz): Dauer 4850 → 4810 s (Garmin 4809 s), als Gehen erkannt 22 → 6 s, 13 172 Schritte (Garmin 13 160). `flutter analyze` ohne Befund, alle 264 Tests bestehen.
+
+**Offen:** Schrittzähler zählt beim Übergang vom Gehen zum Laufen zeitweise nur jeden zweiten Schritt (behoben, siehe vorheriger Eintrag). Live-Test.
+
+## 2026-11-24: Datenlücken im Lauf auffüllen
+
+**Was:** Während eines Laufs werden Lücken bis 0,6 s linear aufgefüllt, längere zählen nicht zum Lauf und werden als „Data missing due to connection issues“ angezeigt. Neu: `RunGapFiller`, Spalte `missing_s`, Replay-Option `--no-gap-fill`; `run_walking_patches.py` markiert aufgefüllte Lücken. Sprünge und Liegestütze unverändert. Details in [laufen.md](algorithmen/laufen.md#änderung-24112026-datenlücken-auffüllen).
+
+**Warum:** Kurze Lücken setzten den Schrittzähler zurück und kosteten ein Mehrfaches ihrer Länge. Die Grenze war zuerst 0,9 s und wurde nach dem Versuch mit künstlichen Lücken auf 0,6 s gesenkt. Verworfen: 0,9 s, Erkennungsgrenze anheben, Schritte für lange Lücken schätzen.
+
+**Ergebnis:** Replay des 10,6-km-Laufs (eine Person, 100 Hz, Garmin als Referenz): als Gehen erkannt 38 → 22 s, 13 137 → 13 204 Schritte (Garmin 13 160). Künstliche Lücken: bis 0,5 s deutlich besser, bei 0,6 s etwa neutral, darüber schlechter als ohne Auffüllen. `flutter analyze` ohne Befund, alle 261 Tests bestehen.
+
+**Offen:** Live-Test, Ursache der Lücken, Bluetooth mit höherer Priorität.
+
+## 2026-11-23: Startknopf für Läufe, Halten zum Beenden
+
+**Was:** Die Karte „Running“ öffnet eine Bereitschaftsansicht, der Lauf beginnt erst mit „Start run“. Ein Lauf endet nur durch 3 s Halten (`ActivityHoldButton`), Sessions unverändert. Details in [laufen.md](algorithmen/laufen.md#änderung-23112026-startknopf-und-halten-zum-beenden).
+
+**Warum:** Wunsch des Teams, um versehentliches Starten und Beenden zu verhindern. Verworfen: Halten auch für Sessions, 1,5 s Haltezeit, Schieberegler, Rückfrage für den Lauf.
+
+**Ergebnis:** `flutter analyze` ohne Befund, alle 253 Tests bestehen, Ansicht bei 320 px geprüft.
+
+**Offen:** Test auf dem Gerät beim Laufen, ob 3 s passen.
+
+## 2026-11-23: Laufen stabiler erkennen
+
+**Was:** `RunTracker` behält bei Lücken bis 1,5 s die Schritte im Fenster, beendet Laufen erst unter 40 % statt 60 % Schritten mit Flugphase und nutzt 3,5 statt 3,0 m/s² als Schwelle. Details in [laufen.md](algorithmen/laufen.md#änderung-23112026-laufen-stabiler-erkennen).
+
+**Warum:** Gewählt sind Änderungen, die möglichst wenig von Körper und Laufstil abhängen, weil alle Daten von einer Person stammen. Verworfen: Schwelle 4,0 (vorerst), zwei Maxima, Spanne oder Schrittabstand als zweites Merkmal.
+
+**Ergebnis:** Replay des 10,6-km-Laufs (eine Person, 100 Hz, Garmin als Referenz, durchgehend gelaufen): 547 → 38 s als Gehen erkannt. Die drei Gehaufnahmen vom 18.11. bleiben unverändert. `flutter analyze` ohne Befund, alle 252 Tests bestehen.
+
+**Offen:** Live auf dem Gerät, zügiges Gehen und langsames Joggen mit weiteren Personen. Der Wechsel von Laufen zu Gehen wird etwa 1–2 s später erkannt.
+
+## 2026-11-23: 10,6-km-Lauf draußen, Laufen als Gehen erkannt
+
+**Was:** Lauf vom 22.11. gegen die Garmin-Uhr ausgewertet und jeden als Gehen erkannten Abschnitt einer Ursache zugeordnet. Replay-Tool um `--samples-csv` erweitert, Skript `run_walking_patches.py` für ein Diagramm der ganzen Aufnahme. Der Algorithmus wurde danach geändert, siehe vorheriger Eintrag. Details in [laufen.md](algorithmen/laufen.md#auswertung-23112026-laufen-als-gehen-erkannt).
+
+**Warum:** Die App meldete 11 % des Laufs als Gehen, obwohl durchgehend gelaufen wurde.
+
+**Ergebnis:** Eine Person, OpenEarable 2.0 links, 100 Hz, etwa 80 min, Garmin als Referenz. 84 % der Fehlzeit entstehen, weil das Minimum von |a| im Lauf von 1,7 auf 2,7 m/s² steigt und die Schwelle 3 m/s² zu oft verfehlt, 15 % durch kurze Datenlücken, die das Schrittfenster leeren. Im Replay sinkt die Fehlzeit mit Schwelle 4,0 und behaltenem Fenster von 547 auf 40 s, ohne Gehen als Laufen zu erkennen (42 Gehschritte).
+
+**Offen:** Ob verrutschtes Earable, Kopfhaltung oder Laufstil das Minimum anhebt.
+
 ## 2026-11-22: Lauf-Code aufgeräumt
 
 **Was:** Reste des automatischen Starts und Stopps (`RunRecord.automatic`, `secondsSinceRunning`, `trim` mit Sonderfällen) entfernt, `RunBin.runningSteps` in `flightSteps` umbenannt, `stopRun()` gibt den gespeicherten Lauf zurück, CSV-Spalte `automatic` entfernt. Details in [laufen.md](algorithmen/laufen.md#änderung-22112026-aufräumen-des-lauf-codes).

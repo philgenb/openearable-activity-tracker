@@ -69,6 +69,9 @@ class ReplayActivitySource implements ActivitySensorSource {
     );
   }
 
+  /// Lost data: sensor time passes without samples.
+  void gap(double seconds) => time += seconds;
+
   /// Running steps: like [walk] but faster, with a near-free-fall sample in
   /// every stride (the feature the run classifier looks for).
   void run(double seconds) {

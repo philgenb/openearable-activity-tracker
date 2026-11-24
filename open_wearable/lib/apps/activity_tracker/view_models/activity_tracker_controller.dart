@@ -6,6 +6,7 @@ import 'package:open_wearable/models/app_shutdown_settings.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import '../models/activity_engine.dart';
 import '../models/activity_models.dart';
+import '../models/run_gap_filler.dart';
 import '../models/run_tracker.dart';
 import '../services/activity_sensor_source.dart';
 import '../services/activity_storage.dart';
@@ -47,6 +48,7 @@ class ActivityTrackerController extends ChangeNotifier
 
   /// Running classification and the timeline of the active run.
   final RunTracker runTracker;
+  final _gapFiller = RunGapFiller();
   final bool _observeLifecycle;
   final engine = ActivityEngine();
   late final Future<void> ready;
@@ -253,11 +255,25 @@ class ActivityTrackerController extends ChangeNotifier
     );
   }
 
+  /// Time without data in the active run because of connection issues, the
+  /// current interruption included. Not part of the run duration.
+  double get runMissingSeconds =>
+      (liveRunStats?.missingSeconds ?? 0) + _ongoingMissingSeconds;
+
+  /// Seconds since the last sample if the connection is currently lost.
+  double get _ongoingMissingSeconds {
+    final last = _lastArrival;
+    if (activeRun == null || paused || backgrounded || last == null) return 0;
+    final seconds = DateTime.now().difference(last).inMilliseconds / 1000;
+    return seconds >= 2 ? seconds : 0; // Same limit as [connected].
+  }
+
   /// Starts recording a run immediately. Walking before the first running
   /// stretch and after the last one is trimmed when the run ends.
   void startRun() {
     if (!canStartRun) return;
     runTracker.start();
+    _gapFiller.reset();
     activeRun = RunRecord(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       startedAt: DateTime.now(),
@@ -275,6 +291,7 @@ class ActivityTrackerController extends ChangeNotifier
     final run = activeRun;
     if (run == null) return null;
     final now = DateTime.now();
+    runTracker.addMissing(_ongoingMissingSeconds);
     final recording = runTracker.stop();
     activeRun = null;
     final saved = recording.any((b) => b.seconds > 0);
@@ -368,10 +385,18 @@ class ActivityTrackerController extends ChangeNotifier
     }
     final wasInterrupted = interruption != null;
     interruption = null;
+    final previousArrival = _lastArrival;
     _lastArrival = DateTime.now();
     if (wasInterrupted) engine.recalibrate();
-    final update =
+    final filledSteps = _bridgeRunGap(sample, previousArrival);
+    final measured =
         paused || backgrounded ? const ActivityUpdate() : engine.add(sample);
+    // Filled steps are saved with the first sample after the gap.
+    final update = ActivityUpdate(
+      steps: filledSteps + measured.steps,
+      repetitions: measured.repetitions,
+      jump: measured.jump,
+    );
     if (mode != ActivityKind.steps) {
       if (canCount) {
         _setClock.start();
@@ -382,7 +407,7 @@ class ActivityTrackerController extends ChangeNotifier
     if (isTracking && canCount && mode == ActivityKind.steps) {
       runTracker
         ..addSample(sample.seconds, sample.acceleration.length)
-        ..addSteps(sample.seconds, update.steps);
+        ..addSteps(sample.seconds, measured.steps);
     }
     if (isTracking) {
       if (update.steps > 0) {
@@ -412,6 +437,34 @@ class ActivityTrackerController extends ChangeNotifier
       _lastUiUpdate = _lastArrival;
       _notify();
     }
+  }
+
+  /// Feeds interpolated samples for a short gap before [sample] and reports a
+  /// long one as missing. Only during a run; returns the steps in the gap.
+  int _bridgeRunGap(MotionSample sample, DateTime? previousArrival) {
+    if (activeRun == null || paused || backgrounded) {
+      _gapFiller.reset();
+      return 0;
+    }
+    final gap = _gapFiller.add(
+      sample,
+      elapsedSeconds: previousArrival == null
+          ? null
+          : _lastArrival!.difference(previousArrival).inMilliseconds / 1000,
+    );
+    runTracker.addMissing(gap.missingSeconds);
+    var steps = 0;
+    // Interpolated samples look still and must not finish a calibration.
+    if (engine.calibrated) {
+      for (final filled in gap.filled) {
+        final update = engine.add(filled);
+        runTracker
+          ..addSample(filled.seconds, filled.acceleration.length, filled: true)
+          ..addSteps(filled.seconds, update.steps);
+        steps += update.steps;
+      }
+    }
+    return steps;
   }
 
   void _interrupt(String message) {
@@ -474,6 +527,7 @@ class ActivityTrackerController extends ChangeNotifier
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       backgrounded = true;
+      _gapFiller.reset();
       _setClock.stop();
       engine.recalibrate();
       unawaited(checkpoint());

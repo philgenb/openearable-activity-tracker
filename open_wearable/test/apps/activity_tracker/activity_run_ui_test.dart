@@ -1,12 +1,31 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:open_wearable/apps/activity_tracker/view_models/activity_tracker_controller.dart';
 import 'package:open_wearable/apps/activity_tracker/widgets/activity_tracker_page.dart';
+import 'package:open_wearable/apps/activity_tracker/widgets/activity_widgets.dart';
 import 'package:open_wearable/theme/app_theme.dart';
 import 'activity_test_support.dart';
 
 void main() {
+  testWidgets('the hold button works with assistive technology',
+      (tester) async {
+    final semantics = tester.ensureSemantics();
+    var held = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: ActivityHoldButton(label: 'Hold', onHeld: () => held++),
+        ),
+      ),
+    );
+    final node = tester.getSemantics(find.bySemanticsLabel('Hold'));
+    node.owner!.performAction(node.id, SemanticsAction.longPress);
+    expect(held, 1);
+    semantics.dispose();
+  });
+
   for (final width in [320.0, 390.0]) {
     testWidgets('run flow: start, live stats, summary, distance edit at $width',
         (tester) async {
@@ -40,7 +59,23 @@ void main() {
       await tester.scrollUntilVisible(runCard, 200);
       await tester.tap(runCard);
       await tester.pumpAndSettle();
-      // Recording starts at once; running or walking is not shown live.
+      // Opening the page does not start a run.
+      expect(c.activeRun, isNull);
+      expect(find.text('•  Ready'), findsOneWidget);
+      source.run(10);
+      await tester.pumpAndSettle();
+      expect(c.activeRun, isNull);
+      expect(find.text('00:00'), findsOneWidget);
+      final startButton = tester.getRect(find.byType(ElevatedButton));
+      await tester.tap(find.text('Start run'));
+      await tester.pumpAndSettle();
+      expect(c.activeRun, isNotNull);
+      // Ending takes the place of starting. Running or walking is not shown.
+      final endButton = find.byKey(const ValueKey('end-run'));
+      // The wide test font may wrap the longer label, so only the height differs.
+      final end = tester.getRect(endButton);
+      expect((end.left, end.right), (startButton.left, startButton.right));
+      expect(end.bottom, startButton.bottom);
       expect(find.text('•  Recording'), findsOneWidget);
       expect(find.textContaining('Waiting'), findsNothing);
 
@@ -54,8 +89,34 @@ void main() {
       expect(find.text('Heart rate'), findsNothing);
       expect(find.text('Cadence'), findsOneWidget);
 
-      await tester.tap(find.text('Stop run'));
+      // A tap, a short hold and a slipping finger do not end the run.
+      await tester.tap(endButton);
       await tester.pumpAndSettle();
+      expect(c.activeRun, isNotNull);
+      var touch = await tester.startGesture(tester.getCenter(endButton));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 2900));
+      await touch.up();
+      await tester.pumpAndSettle();
+      expect(c.activeRun, isNotNull);
+      touch = await tester.startGesture(tester.getCenter(endButton));
+      await tester.pump();
+      await touch.moveBy(const Offset(0, -60));
+      await tester.pump(const Duration(seconds: 4));
+      await touch.up();
+      await tester.pumpAndSettle();
+      expect(c.activeRun, isNotNull);
+
+      // Holding does, also with a slightly moving finger.
+      touch = await tester.startGesture(tester.getCenter(endButton));
+      await tester.pump();
+      await touch.moveBy(const Offset(15, 10));
+      await tester.pump(const Duration(milliseconds: 3100));
+      await tester.pumpAndSettle();
+      await touch.up();
+      await tester.pumpAndSettle();
+      expect(c.activeRun, isNull);
+      expect(c.current!.runs, hasLength(1));
       expect(find.text('Run summary'), findsOneWidget);
       expect(find.text('•  Run recovered'), findsNothing);
       expect(find.textContaining('tap to correct'), findsOneWidget);

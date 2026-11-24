@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 /// Icon assets exported from the approved Figma design.
@@ -177,6 +178,133 @@ class ActivityNotice extends StatelessWidget {
           const SizedBox(height: 8),
           ActivityCaption(message, color: color),
         ],
+      ),
+    );
+  }
+}
+
+/// Button that only acts after being held, so that a stray touch (sweat,
+/// sleeve, pocket) cannot trigger it. The fill shows the progress; releasing
+/// early or sliding off cancels.
+///
+/// Uses raw pointer events: a tap recognizer already gives up after a few
+/// pixels of movement, which a moving person easily exceeds. Assistive
+/// technology triggers it with its long-press action.
+class ActivityHoldButton extends StatefulWidget {
+  const ActivityHoldButton({
+    super.key,
+    required this.label,
+    required this.onHeld,
+  });
+  final String label;
+  final VoidCallback onHeld;
+
+  /// How long the button has to be held.
+  static const holdDuration = Duration(seconds: 3);
+
+  /// Movement that cancels the hold, in logical pixels.
+  static const maxMovement = 48.0;
+
+  @override
+  State<ActivityHoldButton> createState() => _ActivityHoldButtonState();
+}
+
+class _ActivityHoldButtonState extends State<ActivityHoldButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _progress;
+  int? _pointer;
+  Offset _start = Offset.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _progress = AnimationController(
+      vsync: this,
+      duration: ActivityHoldButton.holdDuration,
+      reverseDuration: const Duration(milliseconds: 200),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed && _pointer != null) _finish();
+      });
+  }
+
+  @override
+  void dispose() {
+    _progress.dispose();
+    super.dispose();
+  }
+
+  void _finish() {
+    _pointer = null;
+    _progress.reset();
+    HapticFeedback.mediumImpact();
+    widget.onHeld();
+  }
+
+  void _cancel() {
+    if (_pointer == null) return;
+    _pointer = null;
+    _progress.reverse();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    // The button only provides the look; holding is handled by the listener.
+    void ignoreTap() {}
+    final label = Text(widget.label, textAlign: TextAlign.center);
+    return Semantics(
+      button: true,
+      label: widget.label,
+      onLongPress: widget.onHeld,
+      child: ExcludeSemantics(
+        child: Listener(
+          onPointerDown: (e) {
+            if (_pointer != null) return;
+            _pointer = e.pointer;
+            _start = e.position;
+            // Always the full duration, even if an earlier hold still fades.
+            _progress.forward(from: 0);
+          },
+          onPointerMove: (e) {
+            if (e.pointer == _pointer &&
+                (e.position - _start).distance >
+                    ActivityHoldButton.maxMovement) {
+              _cancel();
+            }
+          },
+          onPointerUp: (e) {
+            if (e.pointer == _pointer) _cancel();
+          },
+          onPointerCancel: (e) {
+            if (e.pointer == _pointer) _cancel();
+          },
+          child: Stack(
+            children: [
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(onPressed: ignoreTap, child: label),
+              ),
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: AnimatedBuilder(
+                      animation: _progress,
+                      builder: (_, __) => FractionallySizedBox(
+                        alignment: Alignment.centerLeft,
+                        widthFactor: _progress.value,
+                        child: ColoredBox(
+                          // Darkens, so the label stays readable.
+                          color: scheme.shadow.withValues(alpha: 0.28),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

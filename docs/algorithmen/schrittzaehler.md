@@ -25,7 +25,7 @@ Stand: 19.11.2026. Code: [`activity_engine.dart`](../../open_wearable/lib/apps/a
 | Kadenz | Median der letzten 4 Abstände | Referenz für die Regelmäßigkeit |
 | Regelmäßigkeit | ±40 % | gegenüber der Kadenz |
 | Überbrücken | 2× oder 3× Kadenz, ±25 % der Kadenz | nur in bestätigter Gehphase |
-| Ausreißer | 1 in Folge | nur in bestätigter Gehphase |
+| Ausreißer | 1 in Folge | nur in bestätigter Gehphase; zählt nach, wenn er zwischen zwei Flugphasen liegt |
 | Bestätigung | 3 Peaks | gegen einzelne Kopfbewegungen |
 | Kipprate | < 1,6 rad/s | Gyro-Anteil senkrecht zur Schwerkraft |
 | Mulden-Hochpass | 1,6 s (≈ 0,1 Hz) | Grundlinie nur für die Muldenlänge |
@@ -152,6 +152,31 @@ Skript: [`outside6k_step_rate.py`](../figures/outside6k_step_rate.py).
 - *Abgeschnittene Samples weglassen statt verarbeiten:* entfernt die Spitze des Peaks und damit den Schritt.
 
 **Offen:** Nur eine Person und ein Lauf. Ob Gehen mit abgeschnittenen Samples (z. B. Stampfen, Springen im Schrittmodus) jetzt zusätzliche Schritte erzeugt, ist ungetestet. Live in der App noch nicht bestätigt.
+
+## Änderung 24.11.2026: kein halber Takt beim Loslaufen
+
+**Problem:** Im 10,6-km-Lauf zählte der Schrittzähler nach dem Gehen 10 s lang nur jeden zweiten Laufschritt, im 6-km-Lauf an einer Stelle 4 s lang.
+
+**Analyse:** Nach dem Gehen (0,6 s je Schritt) liegt ein Laufschritt (0,36 s) außerhalb der Toleranz von 40 % und wird als einzelner Ausreißer übersprungen. Zwei zusammen (0,72 s) passen. Jeder so gezählte Doppelabstand verschiebt die Kadenz weiter in die falsche Richtung, und weil immer nur ein Peak in Folge abweicht, beginnt die Gehphase nie neu.
+
+**Änderung:** Ein übersprungener Peak zählt nach, wenn vor ihm und nach ihm (bis zum nächsten passenden Peak) eine Flugphase lag (|a| < 3,5 m/s², `RunTracker.flightThreshold`) und beide Abstände mindestens 0,28 s betragen. Der halbe Abstand geht zweimal in die Kadenz ein, der Takt stimmt danach wieder. Aufgefüllte Samples (Lücken im Lauf) gelten nicht als Flugphase.
+
+**Warum so:** Flugphasen gibt es nur zwischen zwei Laufschritten. Beim Gehen lag |a| in allen Aufnahmen über 4,5 m/s², Gehen kann also nicht doppelt gezählt werden. Überbrücken fehlender Peaks bleibt unverändert; was dort schon als zwei Schritte zählt, wird nicht noch einmal gezählt.
+
+**Ergebnis (Replay, eine Person, 100 Hz):**
+
+| | vorher | jetzt | Referenz |
+| --- | --- | --- | --- |
+| 10,6 km, −0:01 bis 0:12: Schritte | 20 | 36 | 36 Flugphasen |
+| 10,6 km: Schritte im gekürzten Lauf | 13 172 | 13 188 | 13 160 (Garmin) |
+| 6 km: Schritte im gekürzten Lauf | 6542 | 6546 | 6504 (Garmin) |
+| 18.11., Gehen–Laufen–Gehen und zwei ohne Laufen | 136 / 9 / 10 | 136 / 9 / 10 | – |
+
+Alle zusätzlichen Schritte liegen an den beiden Stellen und einer weiteren (1 Schritt), die 6-km-Stelle wurde im Diagramm geprüft. Der Abstand zur Uhr wird dabei etwas größer (+0,09 → +0,21 % und +0,58 → +0,65 %); die Uhr zählt auf eine andere Art, und im Lauf gibt es auch einzelne zu viel gezählte Schritte.
+
+**Verworfen:** Toleranz erhöhen (mehr falsche Schritte durch Kopfbewegungen), bei zwei halben Abständen ohne weiteres Merkmal umschalten (Gehen mit zwei Peaks je Schritt würde doppelt gezählt).
+
+**Offen:** Läufe ohne deutliche Flugphase (sehr langsames Joggen) können weiter im halben Takt bleiben.
 
 ## Bekannte Grenzen
 

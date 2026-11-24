@@ -24,8 +24,9 @@ phone screens on the core page of the [approved Figma file](https://www.figma.co
    active session; leaving readiness without starting releases its sensors.
    The app tile also opens without a connected wearable, so history and an
    interrupted session remain accessible offline.
-7. Running is started from the overview card and stopped manually; there is
-   no automatic start or stop. Recording starts immediately and the live view
+7. The overview card opens the run screen without starting a run. **Start run**
+   begins the recording; in the same place it becomes **Hold to end run**, which
+   has to be held for 3 s (`ActivityHoldButton`). There is no automatic start or stop. The live view
    shows totals since the start; running or walking does not change anything
    while recording. On stop, walking and standing before the first and after
    the last running stretch are trimmed (the trimmed time is kept and shown);
@@ -54,6 +55,8 @@ calibration. The host does not shut down IMU sensors for an active session.
 - `models/run_tracker.dart`: pure Dart running classification and the 5 s
   run timeline. `RunRecord`/`RunStats` in
   `models/activity_models.dart` derive distance, pace and cadence.
+- `models/run_gap_filler.dart`: fills short data gaps of a run and measures
+  long ones.
 - `models/activity_engine.dart`: pure Dart, causal algorithms, independent of
   Flutter/BLE/UI. Inputs use m/s², rad/s and sensor seconds.
   It also verifies units, converts timestamps
@@ -88,7 +91,9 @@ period, plausible 0.28–1.5 second intervals and a regular three-peak confirmat
 window. The first three steps are credited together. One/two-step bouts can be
 missed. Isolated peaks and strong head rotations are suppressed. Samples clipped
 at the ±2 g range (heel strikes while running) still feed the step detector; a
-clipped peak is flattened but remains a peak. This is a
+clipped peak is flattened but remains a peak. A peak skipped as irregular
+counts after all if it lies between two flight phases; starting to run after
+walking used to count every second step only. This is a
 heuristic starting point: head motions resembling gait can still cause errors.
 
 Squats use bounded integration of projected acceleration as a motion proxy.
@@ -116,9 +121,16 @@ clipped impacts produce an unavailable height. The ±2 g clipping heuristic is
 conservative for the OE2 compact format.
 
 Running is recognised per step: a step counts as running if the total
-acceleration fell below 3 m/s² (flight phase) since the previous step. The
+acceleration fell below 3.5 m/s² (flight phase) since the previous step. The
 person is running when at least 4 steps in the last 6 s include ≥ 60 % running
-steps and the last step is at most 1.5 s old. Distance is running steps × 1.0 m
+steps and the last step is at most 1.5 s old; once running, 40 % are enough.
+Steps confirmed together need a flight phase each. Whenever running begins,
+the recorded timeline is corrected back to the first flight phase leading up
+to it. Data gaps up to 1.5 s keep this state, longer ones reset it.
+During a run, gaps of 0.12–0.6 s are first filled by linear interpolation
+(`RunGapFiller`); jumps and exercises never use filled samples. Longer gaps
+are not part of the run and are shown as data missing due to connection
+issues. Distance is running steps × 1.0 m
 plus walking steps × 0.7 m, times a personal factor learnt from user
 corrections (0.5–2.0). Distance and pace are checked against one outdoor run
 only. Details: `docs/algorithmen/laufen.md` in the repository root.

@@ -9,7 +9,8 @@ import 'activity_session_pages.dart';
 import 'activity_tracker_page.dart';
 import 'activity_widgets.dart';
 
-/// Overview card: start a run, or continue the active one.
+/// Overview card: get ready for a run, or continue the active one. Opening it
+/// does not start a run.
 class ActivityRunCard extends StatelessWidget {
   const ActivityRunCard({super.key, required this.controller});
   final ActivityTrackerController controller;
@@ -19,14 +20,9 @@ class ActivityRunCard extends StatelessWidget {
     final stats = c.liveRunStats;
     final active = c.activeRun != null;
     return ActivityCard(
-      onTap: active
+      onTap: active || c.mode == ActivityKind.steps
           ? () => openActivityRun(context)
-          : c.canStartRun
-              ? () {
-                  c.startRun();
-                  openActivityRun(context);
-                }
-              : null,
+          : null,
       child: Row(
         children: [
           Container(
@@ -58,7 +54,7 @@ class ActivityRunCard extends StatelessWidget {
                 ActivityCaption(
                   active
                       ? '${runDuration(stats?.seconds ?? 0)} · ${runDistance(stats?.distanceM ?? 0)}'
-                      : 'Start a run manually',
+                      : 'Get ready, then press start',
                 ),
               ],
             ),
@@ -75,14 +71,15 @@ void openActivityRun(BuildContext context) => Navigator.push(
       MaterialPageRoute(builder: (_) => const ActivityRunPage()),
     );
 
-/// Live run: time, distance, pace, cadence and steps.
+/// Run screen: ready until the start button is pressed, then live time,
+/// distance, pace, cadence and steps.
 class ActivityRunPage extends StatelessWidget {
   const ActivityRunPage({super.key});
   @override
   Widget build(BuildContext context) => Consumer<ActivityTrackerController>(
         builder: (context, c, _) {
           final run = c.activeRun;
-          if (!c.isTracking || run == null) {
+          if (!c.isTracking) {
             final saved = c.current?.runs.lastOrNull;
             return ActivityLayout(
               title: 'Running',
@@ -114,28 +111,52 @@ class ActivityRunPage extends StatelessWidget {
           if (!c.connected || c.paused) {
             return ActivityInterruptionView(controller: c);
           }
-          final stats = c.liveRunStats!;
+          final started = run != null;
+          // Before the start all values are empty.
+          final stats = c.liveRunStats ??
+              RunStats.of(
+                const [],
+                runStepLengthM: RunRecord.defaultRunStepLengthM,
+                walkStepLengthM: RunRecord.defaultWalkStepLengthM,
+              );
           return ActivityLayout(
             title: 'Running',
-            actions: [
-              OutlinedButton(onPressed: c.pause, child: const Text('Pause')),
-              ElevatedButton(
-                onPressed: () {
-                  final saved = c.stopRun();
-                  // An empty recording is discarded, not saved.
-                  if (saved != null) {
-                    Navigator.pushReplacement(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            RunSummaryPage(session: c.current!, run: saved),
-                      ),
-                    );
-                  }
-                },
-                child: const Text('Stop run'),
-              ),
-            ],
+            actions: started
+                ? [
+                    OutlinedButton(
+                      onPressed: c.pause,
+                      child: const Text('Pause'),
+                    ),
+                    ActivityHoldButton(
+                      key: const ValueKey('end-run'),
+                      label: 'Hold to end run',
+                      onHeld: () {
+                        final saved = c.stopRun();
+                        // An empty recording is discarded, not saved.
+                        if (saved != null) {
+                          Navigator.pushReplacement(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => RunSummaryPage(
+                                session: c.current!,
+                                run: saved,
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ]
+                : [
+                    OutlinedButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Back'),
+                    ),
+                    ElevatedButton(
+                      onPressed: c.canStartRun ? c.startRun : null,
+                      child: const Text('Start run'),
+                    ),
+                  ],
             children: [
               if (c.runNotice != null) ActivityNotice('Running', c.runNotice!),
               ActivityCard(
@@ -147,9 +168,11 @@ class ActivityRunPage extends StatelessWidget {
                       // Running or walking does not change the recording;
                       // only a missing calibration stops step counting.
                       ActivityBadge(
-                        c.engine.calibrated
-                            ? 'Recording'
-                            : 'Stand still to calibrate',
+                        !c.engine.calibrated
+                            ? 'Stand still to calibrate'
+                            : started
+                                ? 'Recording'
+                                : 'Ready',
                         warning: !c.engine.calibrated,
                       ),
                       const SizedBox(height: 12),
@@ -161,7 +184,9 @@ class ActivityRunPage extends StatelessWidget {
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const ActivityCaption('since start'),
+                      ActivityCaption(
+                        started ? 'since start' : 'press start to begin',
+                      ),
                     ],
                   ),
                 ),
@@ -208,11 +233,17 @@ class ActivityRunPage extends StatelessWidget {
                   ),
                 ],
               ),
+              if (c.runMissingSeconds > 0)
+                ActivityCaption(runMissingText(c.runMissingSeconds)),
               ActivityCaption(
-                '${c.current!.steps} steps this session. Everything is '
-                'recorded until you stop. Then walking and standing before '
-                'your first and after your last running stretch are '
-                'removed; walking in between counts towards the run.',
+                started
+                    ? '${c.current!.steps} steps this session. Everything is '
+                        'recorded until you end the run. Then walking and '
+                        'standing before your first and after your last '
+                        'running stretch are removed; walking in between '
+                        'counts towards the run.'
+                    : 'Nothing is recorded as a run yet. Your steps already '
+                        'count towards the session.',
               ),
             ],
           );
@@ -309,6 +340,8 @@ class RunSummaryPage extends StatelessWidget {
                 ],
               ),
               RunBreakdownCard(stats: stats),
+              if (stats.missingSeconds > 0)
+                ActivityCaption(runMissingText(stats.missingSeconds)),
               if (run.trimmedStartSeconds > 0 || run.trimmedEndSeconds > 0)
                 ActivityCaption(
                   'Not counted: ${runDuration(run.trimmedStartSeconds)} before '
@@ -873,6 +906,11 @@ class ActivityRunList extends StatelessWidget {
         ),
       );
 }
+
+/// How long a run had no data, shown only if there was such a time.
+String runMissingText(double seconds) =>
+    'Data missing due to connection issues: ${runDuration(seconds)}. '
+    'Not counted in the run.';
 
 /// `h:mm:ss` from one hour on, otherwise `mm:ss`.
 String runDuration(double seconds) {

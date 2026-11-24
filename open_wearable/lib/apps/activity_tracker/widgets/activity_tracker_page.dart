@@ -879,6 +879,8 @@ class ActivityInterruptionView extends StatelessWidget {
               : 'Workout counting is paused. Your completed repetitions are saved.',
           warning: lost,
         ),
+        if (c.runMissingSeconds > 0)
+          ActivityCaption(runMissingText(c.runMissingSeconds)),
         ActivityCard(
           padding: 24,
           child: Column(

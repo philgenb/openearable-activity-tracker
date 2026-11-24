@@ -92,6 +92,60 @@ void main() {
     expect(storage.rawSamples, greaterThan(9000));
   });
 
+  /// Steps, run seconds and missing seconds of 60 s running with a gap of
+  /// [gap] seconds in every tenth second.
+  Future<(int, double, double)> runWithGaps(double gap) async {
+    final (c, source, _) = await _tracking();
+    c.startRun();
+    source.run(10);
+    for (var i = 0; i < 50; i += 10) {
+      source
+        ..gap(gap)
+        ..run(10 - gap);
+    }
+    c.stopRun();
+    final stats = c.current!.runs.single.stats;
+    c.dispose();
+    return (stats.steps, stats.seconds, stats.missingSeconds);
+  }
+
+  test('short gaps of a run are filled, long ones shown as missing', () async {
+    final (cleanSteps, cleanSeconds, cleanMissing) = await runWithGaps(0);
+    expect(cleanMissing, 0);
+    final (steps, seconds, missing) = await runWithGaps(0.5);
+    expect(steps, closeTo(cleanSteps, 5));
+    expect(seconds, closeTo(cleanSeconds, 0.2));
+    expect(missing, 0);
+    final (_, longSeconds, longMissing) = await runWithGaps(0.7);
+    expect(longMissing, closeTo(3.5, 0.1));
+    expect(longSeconds, closeTo(cleanSeconds - 3.5, 0.3));
+  });
+
+  test('gaps are not filled without a run and pauses are not missing',
+      () async {
+    final (c, source, _) = await _tracking();
+    source
+      ..run(20)
+      ..gap(0.5);
+    final before = c.current!.steps;
+    source.emit(9.81);
+    expect(c.current!.steps, before);
+    c.startRun();
+    source.run(20);
+    c.pause();
+    source
+      ..gap(3)
+      ..still();
+    c.resume();
+    source
+      ..still()
+      ..run(20);
+    c.stopRun();
+    expect(c.current!.runs.single.stats.missingSeconds, 0);
+    expect(c.current!.jumps, isEmpty);
+    c.dispose();
+  });
+
   test('exercises are blocked during a run; ending the session ends it',
       () async {
     final (c, source, _) = await _tracking();

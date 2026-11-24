@@ -23,23 +23,25 @@ class _Sim {
     }
   }
 
-  void run(double seconds) => _steps(seconds, 0.35, running: true);
-  void walk(double seconds) => _steps(seconds, 0.55, running: false);
-
-  void _steps(double seconds, double interval, {required bool running}) {
-    final samples = (interval * 100).round();
-    for (var n = 0; n < seconds / interval; n++) {
-      for (var i = 0; i < samples; i++) {
-        _sample(
-          running && i == samples ~/ 2
-              ? 1.0
-              : running
-                  ? 12
-                  : 8,
-        );
-      }
-      tracker.addSteps(time, 1);
+  void run(double seconds, {double dip = 1}) {
+    for (var n = 0; n < seconds / 0.35; n++) {
+      step(dip);
     }
+  }
+
+  void walk(double seconds) {
+    for (var n = 0; n < seconds / 0.55; n++) {
+      step(8, interval: 0.55);
+    }
+  }
+
+  /// One step whose lowest acceleration is [dip].
+  void step(double dip, {double interval = 0.35}) {
+    final samples = (interval * 100).round();
+    for (var i = 0; i < samples; i++) {
+      _sample(i == samples ~/ 2 ? dip : 12);
+    }
+    tracker.addSteps(time, 1);
   }
 
   void still(double seconds) {
@@ -49,13 +51,219 @@ class _Sim {
   }
 }
 
+double _runningSeconds(Iterable<RunBin> bins) =>
+    bins.fold(0, (n, b) => n + b.runningSeconds);
+
 void main() {
+  test('steps confirmed together need a flight phase each', () {
+    // One movement with a dip, then three steps confirmed at once.
+    final s = _Sim()..tracker.start();
+    s.still(5);
+    s._sample(2);
+    s.still(1);
+    s.tracker.addSteps(s.time, 3);
+    s.step(8, interval: 0.6);
+    s.step(8, interval: 0.6);
+    expect(s.tracker.running, isFalse);
+    expect(s.tracker.stop().fold<int>(0, (n, b) => n + b.flightSteps), 1);
+
+    // Three dips long before the steps do not count either.
+    final old = _Sim()..tracker.start();
+    for (var i = 0; i < 3; i++) {
+      old._sample(2);
+      old.still(0.3);
+    }
+    old.still(6);
+    old.tracker.addSteps(old.time, 3);
+    old.step(8, interval: 0.6);
+    expect(old.tracker.running, isFalse);
+
+    // Three real running steps confirmed at once.
+    final real = _Sim()..tracker.start();
+    for (var i = 0; i < 3; i++) {
+      real.still(0.15);
+      real._sample(1);
+      real.still(0.2);
+    }
+    real.tracker.addSteps(real.time, 3);
+    real.step(1);
+    expect(real.tracker.running, isTrue);
+  });
+
+  test('the start of running is corrected, also after walking breaks', () {
+    final s = _Sim()
+      ..walk(20)
+      ..tracker.start();
+    for (var i = 0; i < 2; i++) {
+      s
+        ..walk(20)
+        ..run(30);
+    }
+    expect(s.tracker.runningSince, isNotNull);
+    final bins = s.tracker.stop();
+    // The end of the first stretch is still recognised late.
+    expect(_runningSeconds(bins), inInclusiveRange(59.5, 66));
+    // 86 running steps per stretch; none is left out at the start.
+    expect(
+      bins.fold<int>(0, (n, b) => n + b.stepsWhileRunning),
+      greaterThanOrEqualTo(172),
+    );
+
+    final single = _Sim()
+      ..walk(20)
+      ..tracker.start()
+      ..walk(20)
+      ..run(30);
+    final recorded = single.tracker.stop();
+    expect(_runningSeconds(recorded), closeTo(30, 0.5));
+    expect(recorded.fold<int>(0, (n, b) => n + b.stepsWhileRunning), 86);
+    expect(
+      RunTracker.trimRecording(recorded).trimmedStart,
+      inInclusiveRange(15, 20.5),
+    );
+  });
+
+  test('the correction never turns standing into running', () {
+    final s = _Sim()
+      ..tracker.start()
+      ..run(20)
+      ..still(4) // Earlier flight steps are still in the window.
+      ..run(20);
+    // Running is kept for 1.5 s after the last step, the rest is standing.
+    expect(_runningSeconds(s.tracker.stop()), inInclusiveRange(38, 42.5));
+  });
+
+  test('filled samples cover time but invent no flight phase', () {
+    final s = _Sim()
+      ..tracker.start()
+      ..walk(10);
+    for (var n = 0; n < 20; n++) {
+      for (var i = 0; i < 35; i++) {
+        s.time += 0.01;
+        s.tracker.addSample(s.time, i == 17 ? 0.5 : 12, filled: true);
+      }
+      s.tracker.addSteps(s.time, 1);
+    }
+    expect(s.tracker.running, isFalse);
+    final bins = s.tracker.stop();
+    expect(bins.fold<int>(0, (n, b) => n + b.flightSteps), 0);
+    expect(bins.fold<double>(0, (n, b) => n + b.seconds), closeTo(17, 1));
+  });
+
+  test('missing time is kept with the bins but is not covered', () {
+    final s = _Sim()
+      ..tracker.addMissing(5) // Before the run.
+      ..tracker.start()
+      ..walk(20);
+    s.time += 3;
+    s
+      ..tracker.addMissing(3) // Trimmed with the walking.
+      ..run(60);
+    s.time += 4;
+    s
+      ..tracker.addMissing(4)
+      ..run(60)
+      ..walk(20)
+      ..tracker.addMissing(2); // Trimmed with the walking.
+    final trimmed = RunTracker.trimRecording(s.tracker.stop());
+    final stats = RunRecord(
+      id: '1',
+      startedAt: DateTime(2026),
+      bins: [
+        for (final b in trimmed.bins) RunBin.fromJson(b.copy().toJson()),
+      ],
+    ).stats;
+    expect(stats.missingSeconds, 4);
+    expect(stats.seconds, closeTo(120, 12));
+    expect(
+      RunBin.fromJson(RunBin(offsetSeconds: 0).toJson()..remove('m'))
+          .missingSeconds,
+      0,
+    );
+  });
+
   test('walking is not running, running is recognised after a few steps', () {
     final s = _Sim()..walk(20);
     expect(s.tracker.running, isFalse);
     s.run(3);
     expect(s.tracker.running, isTrue);
     s.walk(8);
+    expect(s.tracker.running, isFalse);
+  });
+
+  test('shallow flight phases count, the lowest walking dips do not', () {
+    expect((_Sim()..run(10, dip: 3.4)).tracker.running, isTrue);
+    // Lowest recorded walking step: 4.56 m/s².
+    expect((_Sim()..run(10, dip: 4.5)).tracker.running, isFalse);
+  });
+
+  test('starting needs 60 % flight steps, staying only 40 %', () {
+    // Every second step shows a flight phase.
+    void half(_Sim s) {
+      for (var i = 0; i < 40; i++) {
+        s.step(i.isEven ? 1 : 5);
+      }
+    }
+
+    final fromWalking = _Sim()..walk(20);
+    half(fromWalking);
+    expect(fromWalking.tracker.running, isFalse);
+
+    final fromRunning = _Sim()..run(20);
+    half(fromRunning);
+    expect(fromRunning.tracker.running, isTrue);
+
+    // Every third step is below the leave share.
+    for (var i = 0; i < 40; i++) {
+      fromRunning.step(i % 3 == 0 ? 1 : 5);
+    }
+    expect(fromRunning.tracker.running, isFalse);
+    // Back at half the steps it stays walking.
+    half(fromRunning);
+    expect(fromRunning.tracker.running, isFalse);
+  });
+
+  test('walking after running is recognised within a few seconds', () {
+    final s = _Sim()..run(30);
+    final start = s.time;
+    while (s.tracker.running && s.time - start < 20) {
+      s.step(8, interval: 0.55);
+    }
+    expect(s.time - start, lessThan(5));
+  });
+
+  test('a short gap keeps running, its time is not covered', () {
+    final s = _Sim()..tracker.start();
+    s.run(20);
+    s.time += 0.4;
+    s.tracker.addSample(s.time, 12);
+    expect(s.tracker.running, isTrue);
+    // The step detector needs about 1 s to resume after a gap.
+    for (var i = 0; i < 100; i++) {
+      s._sample(12);
+      expect(s.tracker.running, isTrue);
+    }
+    s.run(20);
+    final bins = s.tracker.stop();
+    expect(
+      bins.fold<double>(0, (n, b) => n + b.seconds),
+      closeTo(s.time - 0.4, 0.1),
+    );
+  });
+
+  test('a short gap does not make walking look like running', () {
+    final s = _Sim()..walk(20);
+    for (var i = 0; i < 10; i++) {
+      s.time += 0.3;
+      s.walk(2);
+      expect(s.tracker.running, isFalse);
+    }
+  });
+
+  test('a long gap resets the classification', () {
+    final s = _Sim()..run(20);
+    s.time += RunTracker.maxStepPause + 0.1;
+    s.tracker.addSample(s.time, 12);
     expect(s.tracker.running, isFalse);
   });
 

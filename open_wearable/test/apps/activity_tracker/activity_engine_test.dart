@@ -95,6 +95,35 @@ void main() {
       expect(r.jumps, isEmpty);
     });
   }
+
+  /// Steps counted in 10 s at 2.78 steps/s right after walking at 1.5/s.
+  /// With [flight] each step has a flight phase, without it every second peak
+  /// could as well be a second peak of one slow step.
+  int stepsAfterWalking({required bool flight}) {
+    final r = _Replay()..still();
+    for (var i = 0; i < 1000; i++) {
+      r.sample(
+        ActivityEngine.gravity + 2.8 * math.sin(2 * math.pi * 1.5 * i / 100),
+      );
+    }
+    final walked = r.steps;
+    for (var i = 0; i < 1000; i++) {
+      final wave = math.sin(2 * math.pi * 2.78 * i / 100);
+      r.sample(
+        ActivityEngine.gravity + (wave < 0 && !flight ? 5.5 : 7) * wave,
+      );
+    }
+    return r.steps - walked;
+  }
+
+  test('running after walking does not stay at half the step rate', () {
+    expect(stepsAfterWalking(flight: true), closeTo(27.8, 2));
+  });
+
+  test('without flight phases skipped peaks are not added', () {
+    expect(stepsAfterWalking(flight: false), lessThan(20));
+  });
+
   test('isolated peaks and slow unrelated head movements are not steps', () {
     final r = _Replay()..still();
     for (var i = 0; i < 1000; i++) {

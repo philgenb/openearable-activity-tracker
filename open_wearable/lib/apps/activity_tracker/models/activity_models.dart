@@ -34,10 +34,18 @@ class MotionVector {
 /// One accelerometer sample plus a recent gyroscope sample (rad/s).
 /// [seconds] uses the sensor clock, converted using its timestamp exponent.
 class MotionSample {
-  const MotionSample(this.seconds, this.acceleration, {this.gyroscope});
+  const MotionSample(
+    this.seconds,
+    this.acceleration, {
+    this.gyroscope,
+    this.filled = false,
+  });
   final double seconds;
   final MotionVector acceleration;
   final MotionVector? gyroscope;
+
+  /// Not measured but interpolated over a data gap (see `RunGapFiller`).
+  final bool filled;
 }
 
 /// Flight-time estimate. A null height explicitly marks an unusable attempt.
@@ -258,6 +266,7 @@ class RunStats {
     required this.distanceM,
     required this.runningDistanceM,
     required this.points,
+    this.missingSeconds = 0,
     this.splits = const [],
     this.walkBreaks = 0,
     this.walkBreakSeconds = 0,
@@ -328,6 +337,7 @@ class RunStats {
       estimatedDistanceM: estimated,
       distanceM: distance,
       runningDistanceM: runningSteps * runStepLengthM * scale,
+      missingSeconds: bins.fold<double>(0, (n, b) => n + b.missingSeconds),
       splits: _splits(bins, (b) => binDistance(b) * scale),
       walkBreaks: breaks.length,
       walkBreakSeconds: breaks.fold<double>(0, (n, s) => n + s),
@@ -358,6 +368,9 @@ class RunStats {
 
   /// Covered time of the (trimmed) run.
   final double seconds;
+
+  /// Time without data because of connection issues, not part of [seconds].
+  final double missingSeconds;
 
   /// Time classified as running.
   final double runningSeconds;

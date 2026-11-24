@@ -1,4 +1,4 @@
-import 'dart:math' as math;
+import 'dart:collection';
 
 /// One fixed-length slice of a run timeline. Only time with sensor data is
 /// covered, so pauses and disconnects do not stretch a run.
@@ -9,6 +9,7 @@ class RunBin {
   RunBin({
     required this.offsetSeconds,
     this.seconds = 0,
+    this.missingSeconds = 0,
     this.steps = 0,
     this.flightSteps = 0,
     this.runningSeconds = 0,
@@ -23,6 +24,10 @@ class RunBin {
 
   /// Covered sensor time in this bin.
   double seconds;
+
+  /// Time without data because of connection issues next to this bin. Not
+  /// covered, so not part of [seconds].
+  double missingSeconds;
 
   /// All steps in this bin.
   int steps;
@@ -52,6 +57,7 @@ class RunBin {
   RunBin copy() => RunBin(
         offsetSeconds: offsetSeconds,
         seconds: seconds,
+        missingSeconds: missingSeconds,
         steps: steps,
         flightSteps: flightSteps,
         runningSeconds: runningSeconds,
@@ -67,6 +73,7 @@ class RunBin {
   Map<String, dynamic> toJson() => {
         'o': offsetSeconds,
         'd': seconds,
+        'm': missingSeconds,
         's': steps,
         'rs': flightSteps,
         'r': runningSeconds,
@@ -79,6 +86,7 @@ class RunBin {
   factory RunBin.fromJson(Map<String, dynamic> j) => RunBin(
         offsetSeconds: (j['o'] as num).toDouble(),
         seconds: (j['d'] as num).toDouble(),
+        missingSeconds: (j['m'] as num?)?.toDouble() ?? 0,
         steps: j['s'] as int,
         flightSteps: j['rs'] as int,
         runningSeconds: (j['r'] as num).toDouble(),
@@ -94,8 +102,12 @@ class RunBin {
 /// Running is recognised per step: while running both feet leave the ground,
 /// so the head is briefly close to free fall and the total acceleration drops
 /// far below 1 g once per stride. Walking always keeps one foot on the ground.
-/// In ear-worn recordings 96 % of running steps fell below [flightThreshold],
-/// no walking step did.
+/// The lowest walking step in ear-worn recordings (one person) was 4.6 m/s².
+///
+/// Whether the person is running is decided over the recent steps, with a
+/// hysteresis: starting needs [runningShare], staying needs [leaveShare].
+/// Running is therefore recognised a few steps late. The recorded timeline is
+/// corrected each time that happens, see [runningSince].
 ///
 /// Runs are only started and stopped by the user (see `docs/algorithmen/
 /// laufen.md` for why automatic start/stop was removed).
@@ -107,8 +119,14 @@ class RunTracker {
   /// Length of one timeline bin.
   final double binSeconds;
 
-  /// Total acceleration below this value marks a flight phase (m/s²).
-  static const flightThreshold = 3.0;
+  /// Total acceleration below this value marks a flight phase (m/s²). Was 3.0;
+  /// on a 10.6 km run the minimum per step drifted towards it, so running was
+  /// reported as walking (see `docs/algorithmen/laufen.md`).
+  static const flightThreshold = 3.5;
+
+  /// Dips below [flightThreshold] closer together than this are one flight
+  /// phase (s). Real ones are a step apart, at least ~0.3 s.
+  static const dipMergeSeconds = 0.15;
 
   /// Recent steps considered for the running decision.
   static const windowSeconds = 6.0;
@@ -116,14 +134,20 @@ class RunTracker {
   /// At least this many steps in the window …
   static const minimumSteps = 4;
 
-  /// … and at least this share of them with a flight phase.
+  /// … and at least this share of them with a flight phase start running …
   static const runningShare = 0.6;
+
+  /// … which then lasts until the share falls below this value. One threshold
+  /// for both directions made single steps switch between both states.
+  static const leaveShare = 0.4;
 
   /// Running ends when no step followed for this long (slowest running
   /// cadence ~2.3 steps/s, so ~3 missed steps).
   static const maxStepPause = 1.5;
 
   /// Larger sensor-time jumps are gaps (pause, disconnect, clock restart).
+  /// Their time is never covered. Gaps up to [maxStepPause] keep the recent
+  /// steps and the running state, longer ones and clock restarts reset both.
   static const maxSampleGap = 0.12;
 
   /// A sensor time this far backwards is a clock restart and counts as a gap.
@@ -142,12 +166,23 @@ class RunTracker {
   static const gaitIntervalMin = 0.25, gaitIntervalMax = 0.6;
 
   final _recentSteps = <(double, bool)>[];
-  double _minSinceStep = double.infinity;
+
+  /// Start times of the flight phases in the window, and of those since the
+  /// last step.
+  final _dips = <double>[];
+  final _dipsSinceStep = <double>[];
+  double? _lastBelow;
+
+  /// Time and steps of the window that were recorded as walking, for the
+  /// correction in [_update].
+  final _walkingLog =
+      Queue<({double time, double dt, int steps, RunBin bin})>();
   double _airborneSinceStep = 0;
   double? _lastStepTime;
   double? _lastTime;
 
   bool _running = false;
+  double? _runningSince;
 
   /// Closed bins of the active run.
   final _bins = <RunBin>[];
@@ -159,6 +194,11 @@ class RunTracker {
   /// Whether the classifier currently reports running.
   bool get running => _running;
 
+  /// Sensor time from which the current running was recorded, null while not
+  /// running. Usually before the moment [running] became true: the flight
+  /// phases leading up to it are recorded as running afterwards.
+  double? get runningSince => _runningSince;
+
   /// Whether a run is being recorded.
   bool get active => _active;
 
@@ -167,8 +207,14 @@ class RunTracker {
   List<RunBin> get activeBins =>
       _active ? [..._bins, if (_bin != null) _bin!] : [];
 
-  /// Feeds one motion sample.
-  void addSample(double time, double accelerationMagnitude) {
+  /// Feeds one motion sample. [filled] samples are interpolated over a data
+  /// gap: their time is covered, but they must not invent a flight phase
+  /// (between two opposite accelerations, interpolation passes near zero).
+  void addSample(
+    double time,
+    double accelerationMagnitude, {
+    bool filled = false,
+  }) {
     final previous = _lastTime;
     final dt = previous == null ? 0.0 : time - previous;
     // Duplicate or slightly out-of-order packets are skipped, as in the step
@@ -176,46 +222,90 @@ class RunTracker {
     // duplicate, so live running was never recognised.
     if (previous != null && dt <= 0 && dt >= -maxClockJump) return;
     _lastTime = time;
-    _minSinceStep = math.min(_minSinceStep, accelerationMagnitude);
     if (dt <= 0 || dt > maxSampleGap) {
-      // Gap: close the bin, keep the run, drop partial classification.
+      // Gap: close the bin, keep the run, drop the partial step.
       _closeBin();
-      _recentSteps.clear();
-      _minSinceStep = double.infinity;
+      _dipsSinceStep.clear();
+      _lastBelow = null;
       _airborneSinceStep = 0;
       _lastStepTime = null;
-      _running = false;
+      // A short BLE gap says nothing about the movement, so the classification
+      // continues. Clearing it here turned 15 s of lost data into 81 s of
+      // walking, because the step detector also needs a few steps to resume.
+      if (dt <= 0 || dt > maxStepPause) {
+        _recentSteps.clear();
+        _dips.clear();
+        _walkingLog.clear();
+        _running = false;
+        _runningSince = null;
+      }
       return;
     }
-    if (accelerationMagnitude < airborneThreshold) _airborneSinceStep += dt;
+    if (!filled && accelerationMagnitude < flightThreshold) {
+      final below = _lastBelow;
+      if (below == null || time - below > dipMergeSeconds) {
+        _dips.add(time);
+        _dipsSinceStep.add(time);
+      }
+      _lastBelow = time;
+    }
+    if (filled) {
+      _lastStepTime = null; // No gait timing from this step.
+    } else if (accelerationMagnitude < airborneThreshold) {
+      _airborneSinceStep += dt;
+    }
     _recentSteps.removeWhere((s) => s.$1 < time - windowSeconds);
-    _running = _classify(time);
+    _dips.removeWhere((t) => t < time - windowSeconds);
+    while (_walkingLog.isNotEmpty &&
+        _walkingLog.first.time < time - windowSeconds) {
+      _walkingLog.removeFirst();
+    }
+    _update(time);
     final bin = _currentBin();
     bin.seconds += dt;
     _covered += dt;
-    if (_running) bin.runningSeconds += dt;
+    if (_running) {
+      bin.runningSeconds += dt;
+    } else {
+      _walkingLog.add((time: time, dt: dt, steps: 0, bin: bin));
+    }
     if (bin.seconds >= binSeconds) _closeBin();
   }
 
-  /// Feeds confirmed steps from the step detector.
+  /// Adds time without data because of connection issues to the active run.
+  /// It belongs to the bin before the gap, so it is trimmed together with it.
+  void addMissing(double seconds) {
+    if (!_active || seconds <= 0) return;
+    (_bin ?? _bins.lastOrNull ?? _currentBin()).missingSeconds += seconds;
+  }
+
+  /// Feeds confirmed steps from the step detector. It may confirm several at
+  /// once; each running step needs a flight phase of its own. Otherwise one
+  /// movement before the first three steps made all of them running steps.
   void addSteps(double time, int steps) {
     if (steps <= 0) return;
-    final flight = _minSinceStep < flightThreshold;
-    _minSinceStep = double.infinity;
+    final earliest = time - steps * maxStepPause;
+    final dips = _dipsSinceStep.where((t) => t >= earliest).length;
+    final flights = dips < steps ? dips : steps;
+    _dipsSinceStep.clear();
     final interval = _lastStepTime == null ? null : time - _lastStepTime!;
     final airborne = _airborneSinceStep;
     _lastStepTime = time;
     _airborneSinceStep = 0;
     for (var i = 0; i < steps; i++) {
-      _recentSteps.add((time, flight));
+      _recentSteps.add((time, i >= steps - flights));
     }
-    _running = _classify(time);
+    _update(time);
     final bin = _currentBin();
     bin.steps += steps;
-    if (flight) bin.flightSteps += steps;
-    if (_running) bin.stepsWhileRunning += steps;
+    bin.flightSteps += flights;
+    if (_running) {
+      bin.stepsWhileRunning += steps;
+    } else {
+      _walkingLog.add((time: time, dt: 0, steps: steps, bin: bin));
+    }
     // Gait timing only from single running steps with a plausible interval.
-    if (flight &&
+    if (flights > 0 &&
         steps == 1 &&
         interval != null &&
         interval >= gaitIntervalMin &&
@@ -234,6 +324,7 @@ class RunTracker {
     if (_active) return;
     _bin = null; // Time before the start does not belong to the run.
     _bins.clear();
+    _walkingLog.clear();
     _covered = 0;
     _active = true;
   }
@@ -268,13 +359,46 @@ class RunTracker {
     );
   }
 
+  /// Updates [running]. When it begins, also after a walking break, the time
+  /// and steps since the first flight phase leading up to it are changed from
+  /// walking to running. That reaches back to the last step without a flight
+  /// phase at most, and not across a pause between flight phases, so standing
+  /// is never turned into running.
+  void _update(double time) {
+    final wasRunning = _running;
+    _running = _classify(time);
+    if (!_running) {
+      _runningSince = null;
+      return;
+    }
+    if (wasRunning) return;
+    final walked = _recentSteps.lastWhere(
+      (s) => !s.$2,
+      orElse: () => (double.negativeInfinity, false),
+    );
+    var since = time;
+    for (final dip in _dips.reversed) {
+      if (dip <= walked.$1 || since - dip > maxStepPause) break;
+      since = dip;
+    }
+    for (final entry in _walkingLog) {
+      if (entry.time < since) continue;
+      entry.bin
+        ..runningSeconds += entry.dt
+        ..stepsWhileRunning += entry.steps;
+    }
+    _walkingLog.clear();
+    _runningSince = since;
+  }
+
   bool _classify(double time) {
     if (_recentSteps.length < minimumSteps ||
         time - _recentSteps.last.$1 > maxStepPause) {
       return false;
     }
     final flights = _recentSteps.where((s) => s.$2).length;
-    return flights >= _recentSteps.length * runningShare;
+    final share = _running ? leaveShare : runningShare;
+    return flights >= _recentSteps.length * share;
   }
 
   RunBin _currentBin() => _bin ??= RunBin(offsetSeconds: _covered);

@@ -85,7 +85,7 @@ class ActivityStorage {
         'heightModel':
             'g * flight_seconds^2 / 8; equal take-off and landing posture assumed',
         'runModel':
-            'running step = flight phase (|a| < 3 m/s²) since the previous step; '
+            'running step = flight phase (|a| < 3.5 m/s²) since the previous step; '
                 'distance = running steps × runStepLengthM + walking steps × '
                 'walkStepLengthM unless editedDistanceM is set',
         'session': session.toJson(),
@@ -130,7 +130,7 @@ class ActivityStorage {
   /// One row per 5 s timeline bin of every run, with derived values.
   static String runTimelineCsv(ActivitySession session) {
     final rows = [
-      'run_id,run_started_at,end_reason,offset_s,duration_s,steps,running_steps,flight_steps,running_s,cadence_spm,distance_m,pace_s_per_km,flight_ms,contact_ms,gait_steps',
+      'run_id,run_started_at,end_reason,offset_s,duration_s,steps,running_steps,flight_steps,running_s,cadence_spm,distance_m,pace_s_per_km,flight_ms,contact_ms,gait_steps,missing_s',
     ];
     String n(double? v) => v == null ? '' : v.toStringAsFixed(2);
     for (final run in session.runs) {
@@ -155,6 +155,7 @@ class ActivityStorage {
             n(b.gaitSteps > 0 ? b.flightSeconds / b.gaitSteps * 1000 : null),
             n(b.gaitSteps > 0 ? b.contactSeconds / b.gaitSteps * 1000 : null),
             b.gaitSteps,
+            n(b.missingSeconds),
           ].join(','),
         );
       }

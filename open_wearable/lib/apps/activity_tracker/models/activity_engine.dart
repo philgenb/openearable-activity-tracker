@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'activity_models.dart';
 import 'push_up_detector.dart';
+import 'run_tracker.dart';
 
 /// Events from one sample. Counts are deltas, so UI throttling loses no events.
 class ActivityUpdate {
@@ -159,16 +160,29 @@ class ActivityEngine {
         : dt > 0.035
             ? 'Low sample rate'
             : 'Steady signal';
-    final jump = (kind == ActivityKind.steps || kind == ActivityKind.jumps)
-        ? _jumps.add(s.seconds, magnitude, angularSpeed, dt, clipped)
-        : null;
+    JumpAttempt? jump;
+    if (s.filled) {
+      // Interpolated samples are for steps only. A gap discards a jump, as it
+      // does without filling; an invented still phase or flight must not
+      // create one.
+      _jumps.reset();
+    } else if (kind == ActivityKind.steps || kind == ActivityKind.jumps) {
+      jump = _jumps.add(s.seconds, magnitude, angularSpeed, dt, clipped);
+    }
     if (kind == ActivityKind.steps) {
       phase = 'Tracking steps';
       var count = 0;
       if (_jumps.inMotion) {
         _steps.reset();
       } else {
-        count = _steps.add(s.seconds, _smooth, tiltRate, dt);
+        count = _steps.add(
+          s.seconds,
+          _smooth,
+          tiltRate,
+          dt,
+          // Interpolation must not invent a flight phase.
+          flight: !s.filled && magnitude < RunTracker.flightThreshold,
+        );
       }
       return ActivityUpdate(steps: count, jump: jump);
     }
@@ -199,6 +213,9 @@ class _StepDetector {
   /// low-pass in the engine this forms a 0.5–2.9 Hz band-pass that removes
   /// slow nodding, posture changes and residual gravity error.
   static const _highPassTau = 0.32;
+
+  /// Shortest interval between two steps.
+  static const _minInterval = 0.28;
 
   /// Number of recent single-step intervals that form the cadence estimate.
   static const _cadenceWindow = 4;
@@ -235,6 +252,14 @@ class _StepDetector {
   final _intervals = <double>[];
   int _pending = 0;
   bool _confirmedBout = false, _outlierSeen = false;
+
+  /// Whether there was a flight phase since the last peak, accepted or
+  /// skipped as irregular.
+  bool _flightSincePeak = false;
+
+  /// The skipped irregular peak, and whether a flight phase preceded it.
+  double _skippedPeak = -100;
+  bool _flightBeforeSkipped = false;
   void reset() {
     _baseline = _previous = _slope = _trough = 0;
     _amplitude = _initialAmplitude;
@@ -244,6 +269,8 @@ class _StepDetector {
     _intervals.clear();
     _pending = 0;
     _confirmedBout = _outlierSeen = false;
+    _flightSincePeak = _flightBeforeSkipped = false;
+    _skippedPeak = -100;
   }
 
   /// Tracks how long the signal stayed below its slow baseline before the
@@ -298,9 +325,29 @@ class _StepDetector {
     return 0;
   }
 
+  /// Whether the skipped irregular peak was a running step. Flight phases only
+  /// occur between running steps, so it was one if it lies between two of them.
+  ///
+  /// Starting to run after walking, every second step fits the walking cadence
+  /// and the steps in between do not. The detector then stayed at half the
+  /// step rate, because each accepted double interval confirmed it.
+  bool _skippedIsStep(double time) =>
+      _outlierSeen &&
+      _flightBeforeSkipped &&
+      _flightSincePeak &&
+      time - _skippedPeak >= _minInterval;
+
   /// [value] is the low-passed vertical acceleration in m/s², [tiltRate] the
-  /// gyro rate perpendicular to gravity in rad/s.
-  int add(double time, double value, double tiltRate, double dt) {
+  /// gyro rate perpendicular to gravity in rad/s, [flight] whether the total
+  /// acceleration is as low as only in a flight phase.
+  int add(
+    double time,
+    double value,
+    double tiltRate,
+    double dt, {
+    bool flight = false,
+  }) {
+    if (flight) _flightSincePeak = true;
     _baseline += dt / (_highPassTau + dt) * (value - _baseline);
     final signal = value - _baseline;
     final dip = _updateDip(time, value, dt);
@@ -320,9 +367,11 @@ class _StepDetector {
         tiltRate < 1.6 &&
         dip <= _maxDip) {
       final interval = time - _lastPeak;
-      if (interval >= 0.28) {
-        final steps = _stepsIn(interval);
+      if (interval >= _minInterval) {
+        var steps = _stepsIn(interval);
         if (steps > 0) {
+          final freed = steps == 1 && _skippedIsStep(time);
+          if (freed) steps = 2;
           _outlierSeen = false;
           _pending += steps;
           if (_confirmedBout) {
@@ -332,13 +381,19 @@ class _StepDetector {
             _confirmedBout = true;
           }
           _intervals.add(interval / steps);
-          if (_intervals.length > _cadenceWindow) _intervals.removeAt(0);
+          if (freed) _intervals.add(interval / steps);
+          while (_intervals.length > _cadenceWindow) {
+            _intervals.removeAt(0);
+          }
           _acceptPeak(time);
         } else if (_confirmedBout && !_outlierSeen && interval <= 1.5) {
           // Tolerate one irregular peak in a running bout: ignore it, so the
           // next interval is measured from the last accepted step. A spurious
           // extra peak is then skipped, a missed step is bridged above.
           _outlierSeen = true;
+          _skippedPeak = time;
+          _flightBeforeSkipped = _flightSincePeak;
+          _flightSincePeak = false;
         } else {
           _pending = 1;
           _confirmedBout = _outlierSeen = false;
@@ -356,6 +411,7 @@ class _StepDetector {
     _lastPeak = time;
     _amplitude = 0.8 * _amplitude + 0.2 * (_previous - _trough);
     _trough = 0;
+    _flightSincePeak = false;
   }
 }
 
