@@ -205,9 +205,6 @@ class _ActivityTrackerPageState extends State<ActivityTrackerPage> {
                   '3. Choose an activity',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
                 ),
-                subtitle: ActivityCaption(
-                  'Each activity is saved as its own session.',
-                ),
               ),
             ],
           ),
@@ -285,7 +282,6 @@ class _ChooseActivityPageState extends State<_ChooseActivityPage> {
             c.storageError!,
             warning: true,
           ),
-        const ActivityCaption('Each activity is saved as its own session.'),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -347,9 +343,6 @@ class _ChooseActivityPageState extends State<_ChooseActivityPage> {
               ],
             ),
           ),
-        const ActivityCaption(
-          'Jump height is an estimate. Tracking pauses when the app moves to the background. Leaving an activity ends its session.',
-        ),
       ],
     );
   }
