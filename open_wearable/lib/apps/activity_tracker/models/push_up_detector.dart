@@ -29,6 +29,10 @@ class PushUpDetector {
   /// Current phase for live exercise feedback.
   String phase = 'Hold the start position';
 
+  /// Fraction of the required quiet window, or null once ready to count.
+  double? get setupProgress =>
+      _settle < _setupSeconds ? _settle / _setupSeconds : null;
+
   /// Discards the current movement and requires a new quiet starting window.
   void reset() {
     _velocity =

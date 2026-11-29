@@ -43,6 +43,12 @@ class ActivityEngine {
   final _pushUps = PushUpDetector();
   final _jumps = _JumpDetector();
 
+  /// Progress of the current stillness check on the live activity screen.
+  double? get holdProgress {
+    if (!calibrated) return calibrationProgress;
+    return kind == ActivityKind.pushUps ? _pushUps.setupProgress : null;
+  }
+
   /// Validated calibration snapshot for reproducing a session offline.
   Map<String, double> get calibration =>
       {'x': _up.x, 'y': _up.y, 'z': _up.z, 'gravity': _gravityMagnitude};
