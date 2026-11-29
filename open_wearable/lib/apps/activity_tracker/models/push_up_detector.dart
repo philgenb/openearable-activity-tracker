@@ -33,6 +33,10 @@ class PushUpDetector {
   double? get setupProgress =>
       _settle < _setupSeconds ? _settle / _setupSeconds : null;
 
+  /// Only retain a pending cycle through clipping when the head is steady.
+  bool canBridgeClipping(double angularSpeed) =>
+      _state != 0 && angularSpeed <= _headTurnSpeed;
+
   /// Discards the current movement and requires a new quiet starting window.
   void reset() {
     _velocity =

@@ -54,7 +54,8 @@ verworfen, weil es bei nahtlosen Wiederholungen neue Integrationsfehler erzeugt.
    oberen Ende und Mindestdauer sichern die Zählung zusätzlich ab.
 5. Nahe Stillstand darf die Geschwindigkeit korrigiert werden, nicht die aktive
    Absenkung. Restgeschwindigkeit bleibt beim Übergang zur nächsten Wiederholung
-   erhalten. Große Kopfrotationen, Übersteuerung, Richtungswechsel und Zeitlimit
+   erhalten. Große Kopfrotationen, abrupte oder längere Übersteuerung,
+   Richtungswechsel und Zeitlimit
    verwerfen nur die aktuelle Bewegung, nicht die Satzkalibrierung. Dabei bleibt
    der Detektor bereit; ein erneuter Halt in der Startposition ist nicht nötig.
    Datenlücken, Pausen und Moduswechsel setzen weiterhin die Kalibrierung zurück.
@@ -156,3 +157,11 @@ Rückkehr bestätigen, kann auch ein deutlicher Geschwindigkeitsabfall das
 obere Ende bestätigen. Das Replay zählt jetzt sechs. Tempowechsel und
 Halteposition bleiben bei elf und null. Der gemischte Clip ergibt neun
 Zählungen, deren Zuordnung ohne Einzelannotation offenbleibt.
+
+Im nächsten Satz mit 20 Liegestützen registrierte die App 19. Bei 35,9 s
+erreichte eine Beschleunigungsachse für drei Samples das Messlimit. Der
+Detektor verwirft eine bereits begonnene Wiederholung deshalb nicht mehr,
+wenn die Übersteuerung höchstens 40 ms dauert, das Signal ohne abrupten Sprung
+ans Messlimit kommt und die Drehgeschwindigkeit unter der Abbruchgrenze
+bleibt. Die übersteuerten Samples werden übersprungen. Das Replay ergibt 20
+Zählungen, die übrigen Aufnahmen behalten ihre bisherigen Zählwerte.

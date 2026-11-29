@@ -18,16 +18,18 @@ class _PushUpReplay {
   double time = 0, bias = 0;
   int repetitions = 0, steps = 0, restartSamples = 0;
 
-  void sample(double acceleration, {MotionVector gyro = MotionVector.zero}) {
+  void sample(double acceleration,
+      {MotionVector gyro = MotionVector.zero, double lateral = 0}) {
     time += dt;
     final update = engine.add(
       MotionSample(
         time,
         up *
-            (ActivityEngine.gravity +
-                acceleration +
-                bias +
-                noise * (2 * _random.nextDouble() - 1)),
+                (ActivityEngine.gravity +
+                    acceleration +
+                    bias +
+                    noise * (2 * _random.nextDouble() - 1)) +
+            MotionVector(lateral, 0, 0),
         gyroscope: gyro,
       ),
     );
@@ -50,7 +52,7 @@ class _PushUpReplay {
   }
 
   void move(double distance, double seconds,
-      {MotionVector Function(int)? gyroAt}) {
+      {MotionVector Function(int)? gyroAt, double Function(int)? lateralAt}) {
     final count = (seconds / dt).round();
     final duration = count * dt;
     for (var i = 0; i < count; i++) {
@@ -60,6 +62,7 @@ class _PushUpReplay {
             (duration * duration) *
             (60 * u - 180 * u * u + 120 * u * u * u),
         gyro: gyroAt?.call(i) ?? MotionVector.zero,
+        lateral: lateralAt?.call(i) ?? 0,
       );
     }
   }
@@ -276,6 +279,23 @@ void main() {
     r.cycle();
     r.hold(1);
     expect(r.repetitions, 1);
+  });
+  test('a return survives a brief smooth clip but not a longer one', () {
+    for (final (clippedSamples, expected) in [(3, 1), (8, 0)]) {
+      final r = _PushUpReplay()..start();
+      r.move(-0.16, 0.9);
+      r.move(
+        0.16,
+        0.9,
+        lateralAt: (i) {
+          final fromPeak = math.max(30 - i, i - 30 - clippedSamples + 1);
+          return (19.62 - math.max(0, fromPeak) * 1.5).clamp(0.0, 19.62);
+        },
+      );
+      r.hold(1);
+      expect(r.repetitions, expected,
+          reason: '$clippedSamples clipped samples');
+    }
   });
   test('a data gap discards a partial cycle and requires calibration', () {
     final r = _PushUpReplay()..start();
