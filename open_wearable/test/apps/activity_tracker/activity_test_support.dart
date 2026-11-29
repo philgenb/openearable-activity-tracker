@@ -61,13 +61,13 @@ class ReplayActivitySource implements ActivitySensorSource {
     closed = true;
   }
 
-  void emit(double z) {
+  void emit(double z, {MotionVector gyro = MotionVector.zero}) {
     time += 0.01;
     data.add(
       MotionSample(
         time,
         MotionVector(0, 0, z),
-        gyroscope: MotionVector.zero,
+        gyroscope: gyro,
       ),
     );
   }

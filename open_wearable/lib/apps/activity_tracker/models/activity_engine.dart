@@ -38,10 +38,18 @@ class ActivityEngine {
   int _calibrationSamples = 0;
   double _gravityMagnitude = gravity;
   double _smooth = 0;
+  MotionVector? _lastPushUpAcceleration;
+  double _pushUpClippingSeconds = 0;
   final _steps = _StepDetector();
   final _reps = _RepetitionDetector();
   final _pushUps = PushUpDetector();
   final _jumps = _JumpDetector();
+
+  /// Progress of the current stillness check on the live activity screen.
+  double? get holdProgress {
+    if (!calibrated) return calibrationProgress;
+    return kind == ActivityKind.pushUps ? _pushUps.setupProgress : null;
+  }
 
   /// Validated calibration snapshot for reproducing a session offline.
   Map<String, double> get calibration =>
@@ -75,6 +83,8 @@ class ActivityEngine {
     _steps.reset();
     _reps.reset();
     _pushUps.reset();
+    _lastPushUpAcceleration = null;
+    _pushUpClippingSeconds = 0;
     _jumps.reset();
     phase = 'Stand still briefly';
   }
@@ -85,6 +95,8 @@ class ActivityEngine {
     _steps.reset();
     _reps.reset();
     _pushUps.reset();
+    _lastPushUpAcceleration = null;
+    _pushUpClippingSeconds = 0;
     _jumps.reset();
     _smooth = 0;
     phase = next == ActivityKind.steps
@@ -150,7 +162,9 @@ class ActivityEngine {
       _up = (_up * (1 - a) + s.acceleration.unit * a).unit;
     }
     final vertical = s.acceleration.dot(_up) - _gravityMagnitude;
-    _smooth += dt / (0.055 + dt) * (vertical - _smooth);
+    if (kind != ActivityKind.pushUps || !clipped) {
+      _smooth += dt / (0.055 + dt) * (vertical - _smooth);
+    }
     movement = _smooth;
     quality = clipped
         ? 'Impact clipped'
@@ -184,10 +198,20 @@ class ActivityEngine {
       return ActivityUpdate(jump: jump);
     }
     if (kind == ActivityKind.pushUps) {
+      final previousAcceleration = _lastPushUpAcceleration;
+      _lastPushUpAcceleration = s.acceleration;
+      _pushUpClippingSeconds = clipped ? _pushUpClippingSeconds + dt : 0;
       if (clipped) {
-        _pushUps.discardMovement();
-        // Do not feed the impact's low-pass tail into the next movement.
-        _smooth = movement = 0;
+        // Ignore a brief, smooth arrival at the sensor limit in an ongoing
+        // cycle. A sudden impact or a longer gap still invalidates the cycle.
+        final canBridge = _pushUpClippingSeconds <= 0.04 &&
+            previousAcceleration != null &&
+            (s.acceleration - previousAcceleration).length < 2 &&
+            _pushUps.canBridgeClipping(angularSpeed);
+        if (!canBridge) {
+          _pushUps.discardMovement();
+          _smooth = movement = 0;
+        }
       }
       final count =
           clipped ? 0 : _pushUps.add(s.seconds, _smooth, dt, angularSpeed);

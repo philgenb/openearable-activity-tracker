@@ -205,9 +205,6 @@ class _ActivityTrackerPageState extends State<ActivityTrackerPage> {
                   '3. Choose an activity',
                   style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
                 ),
-                subtitle: ActivityCaption(
-                  'Each activity is saved as its own session.',
-                ),
               ),
             ],
           ),
@@ -285,7 +282,6 @@ class _ChooseActivityPageState extends State<_ChooseActivityPage> {
             c.storageError!,
             warning: true,
           ),
-        const ActivityCaption('Each activity is saved as its own session.'),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -347,9 +343,6 @@ class _ChooseActivityPageState extends State<_ChooseActivityPage> {
               ],
             ),
           ),
-        const ActivityCaption(
-          'Jump height is an estimate. Tracking pauses when the app moves to the background. Leaving an activity ends its session.',
-        ),
       ],
     );
   }
@@ -502,6 +495,7 @@ class _ActivityPage extends StatelessWidget {
           final session = c.current!;
           final jumpMode = c.mode == ActivityKind.jumps;
           final stepMode = c.mode == ActivityKind.steps;
+          final holdProgress = c.engine.holdProgress;
           final last = session.jumps.lastOrNull;
           return _ConfirmLeave(
             controller: c,
@@ -526,15 +520,40 @@ class _ActivityPage extends StatelessWidget {
                     width: double.infinity,
                     child: Column(
                       children: [
-                        ActivityBadge(
-                          !c.engine.calibrated
-                              ? 'Stand still to calibrate'
-                              : jumpMode
-                                  ? c.engine.phase
-                                  : stepMode
-                                      ? 'Counting steps'
-                                      : 'Counting repetitions',
-                        ),
+                        if (holdProgress != null)
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SizedBox.square(
+                                dimension: 28,
+                                child: CircularProgressIndicator(
+                                  value: holdProgress,
+                                  strokeWidth: 3,
+                                  backgroundColor: Theme.of(context)
+                                      .colorScheme
+                                      .surfaceContainerHighest,
+                                  semanticsLabel: 'Hold progress',
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  c.engine.calibrated
+                                      ? 'Hold the start position'
+                                      : 'Stand still to calibrate',
+                                  style: Theme.of(context).textTheme.labelLarge,
+                                ),
+                              ),
+                            ],
+                          )
+                        else
+                          ActivityBadge(
+                            jumpMode
+                                ? c.engine.phase
+                                : stepMode
+                                    ? 'Counting steps'
+                                    : 'Counting repetitions',
+                          ),
                         const SizedBox(height: 12),
                         ActivityIcon(activityIconName(c.mode), size: 30),
                         const SizedBox(height: 8),
@@ -570,7 +589,7 @@ class _ActivityPage extends StatelessWidget {
                               fontWeight: FontWeight.w700,
                             ),
                           )
-                        else if (!stepMode) ...[
+                        else if (!stepMode && holdProgress == null) ...[
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: List.generate(
