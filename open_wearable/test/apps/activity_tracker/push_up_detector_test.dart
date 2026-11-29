@@ -49,7 +49,8 @@ class _PushUpReplay {
     restartSamples = 0;
   }
 
-  void move(double distance, double seconds) {
+  void move(double distance, double seconds,
+      {MotionVector Function(int)? gyroAt}) {
     final count = (seconds / dt).round();
     final duration = count * dt;
     for (var i = 0; i < count; i++) {
@@ -58,6 +59,7 @@ class _PushUpReplay {
         distance /
             (duration * duration) *
             (60 * u - 180 * u * u + 120 * u * u * u),
+        gyro: gyroAt?.call(i) ?? MotionVector.zero,
       );
     }
   }
@@ -147,6 +149,14 @@ void main() {
       expect(r.restartSamples, 0);
     });
   }
+  test('counts slow complete cycles with small head movement', () {
+    final r = _PushUpReplay()..start();
+    for (var i = 0; i < 6; i++) {
+      r.cycle(depth: 0.025, period: 3.5);
+    }
+    r.hold(1);
+    expect(r.repetitions, 6);
+  });
   test('a rejected rotation does not require holding the starting pose again',
       () {
     final r = _PushUpReplay()..start();
@@ -209,6 +219,26 @@ void main() {
     r.hold(1);
     expect(r.repetitions, 1);
   });
+  test('small motion in the start position still lets the detector get ready',
+      () {
+    final r = _PushUpReplay()..hold(2);
+    r.engine.select(ActivityKind.pushUps);
+    for (var i = 0; i < 60; i++) {
+      r.sample(0.10 * math.sin(2 * math.pi * 4 * i * r.dt));
+    }
+    expect(r.engine.phase, 'Ready · lower your body');
+    expect(r.repetitions, 0);
+  });
+  test('a brief bump during downward drift does not count as a return', () {
+    final r = _PushUpReplay()..start();
+    r.bias = -0.05;
+    r.hold(5);
+    for (var i = 0; i < 10; i++) {
+      r.sample(1.0);
+    }
+    r.hold(1);
+    expect(r.repetitions, 0);
+  });
   test('a strong head rotation discards a partial repetition', () {
     final r = _PushUpReplay()..start();
     r.move(-0.16, 0.9);
@@ -219,6 +249,22 @@ void main() {
     r.cycle();
     r.hold(1);
     expect(r.repetitions, 1);
+  });
+  test('an ascent tolerates a brief turn but rejects a sustained turn', () {
+    for (final (samples, expected) in [(4, 1), (8, 0)]) {
+      final r = _PushUpReplay()..start();
+      r.move(-0.16, 0.9);
+      r.move(
+        0.16,
+        0.9,
+        gyroAt: (i) => i >= 45 && i < 45 + samples
+            ? const MotionVector(0, 0, 1.7)
+            : MotionVector.zero,
+      );
+      r.hold(1);
+      expect(r.repetitions, expected,
+          reason: '$samples samples above threshold');
+    }
   });
   test('a clipped impact discards the current repetition', () {
     final r = _PushUpReplay()..start();
@@ -299,5 +345,18 @@ void main() {
       }
       expect(r.repetitions, 0, reason: 'bias=$bias');
     }
+  });
+  test('counts the first and last repetition after the pose offset shifts', () {
+    final r = _PushUpReplay()..start();
+    r.bias = 0.08;
+    r.hold(3);
+    expect(r.repetitions, 0);
+
+    for (var i = 0; i < 3; i++) {
+      r.cycle(depth: 0.25);
+    }
+    r.hold(1);
+
+    expect(r.repetitions, 3);
   });
 }
