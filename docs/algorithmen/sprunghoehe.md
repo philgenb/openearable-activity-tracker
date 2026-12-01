@@ -225,7 +225,7 @@ Ausgewertet wurden alle 30 Sprünge mit Video (Session 1, 2 und 4, eine Person),
 - Erste Session mit ±8 g und 240-fps-Video: Genauigkeit der Absprung-Höhe, Toleranz festlegen, ein paar Sprünge absichtlich mit angezogenen Beinen.
 - Die Kopfgeschwindigkeit ist nicht die Schwerpunktgeschwindigkeit. Streckt sich der Rumpf beim Abdruck stärker als die Beine, ist sie größer. Ob das systematisch ist, zeigt erst der Video-Vergleich.
 - Schritte und Wiederholungen behandeln Werte über 19,4 m/s² weiter als harten Stoß (alte 2-g-Grenze), damit sich ihr Verhalten nicht ändert. Ob die Grenze mit ±8 g fallen kann, z. B. für Laufschritte, ist ungeprüft.
-- Die App muss das kompakte IMU-Format von `open_earable_flutter` mit dem 8-g-Faktor dekodieren. Bis das umgesetzt ist, sind alle Beschleunigungen um Faktor 4 zu klein, und der Tracker meldet beim Kalibrieren „IMU range mismatch · check firmware“.
+- Die App dekodiert das kompakte IMU-Format seit 01.12.2026 mit dem 8-g-Faktor. Dafür liegt `open_earable_flutter` 2.5.0 gepatcht unter [`open_wearable/third_party/`](../../open_wearable/third_party/open_earable_flutter/README.md). Ein Earable mit Standard-Firmware (±2 g) liefert damit viermal zu große Werte, der Tracker meldet dann „IMU range mismatch · check firmware“. Am Gerät noch nicht nachgetestet.
 
 ## Verworfene Alternativen
 

@@ -12,7 +12,9 @@ Neueste Einträge oben. Format siehe [README](README.md#journal-eintrag).
 
 **Ergebnis:** Synthetische Tests grün (Geschwindigkeit auf 0,08 m/s genau, Markierung bei längerer Flugzeit, keine Schätzung bei abgeschnittenem Abdruck oder ohne Ruhephase). Replay alter ±2-g-Aufnahmen (1 Person): Ruhephase vor 10 von 15 Sprüngen mit Pause, aber nur vor 5 von 13 in einer schnellen Sprungfolge. Für die Genauigkeit gibt es noch keine Aussage.
 
-**Offen:** Das kompakte IMU-Format in `open_earable_flutter` dekodiert noch mit dem 2-g-Faktor. Bis zum Patch sind alle Beschleunigungen um Faktor 4 zu klein. Danach: erste Video-Session mit ±8 g, Toleranz festlegen, ein paar Sprünge absichtlich mit angezogenen Beinen.
+**App-Seite:** `open_earable_flutter` 2.5.0 dekodiert das kompakte IMU-Format fest mit ±2 g. Das Paket liegt deshalb gepatcht unter `open_wearable/third_party/` und ist per `dependency_overrides` eingebunden. Verworfen: ein Fork auf GitHub (zusätzliches öffentliches Repo) und ein Faktor 4 nur im Activity Tracker (Sensoransicht und Recorder wären falsch geblieben). Folge: Earables mit Standard-Firmware zeigen in unserer App viermal zu große Werte.
+
+**Offen:** Am Gerät mit ±8 g nachtesten (in Ruhe ca. 9,8 m/s²). Danach erste Video-Session mit ±8 g, Toleranz festlegen, ein paar Sprünge absichtlich mit angezogenen Beinen.
 
 ## 2026-11-21: Fester Flugzeit-Offset von 40 ms für die Sprunghöhe
 
