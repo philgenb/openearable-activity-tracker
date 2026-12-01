@@ -2,6 +2,20 @@
 
 Neueste Einträge oben. Format siehe [README](README.md#journal-eintrag).
 
+## 2026-12-01: IMU auf ±8 g, Absprunggeschwindigkeit als Gegenprobe zur Sprunghöhe
+
+**Was:** Der Lehrstuhl hat die Firmware unserer Earables von ±2 g auf ±8 g umgestellt. Die App schätzt jetzt zusätzlich zur Flugzeit die Absprunggeschwindigkeit: Sie integriert die vertikale Beschleunigung von der letzten Ruhephase bis zum Abheben der Zehen und rechnet `h = v²/2g`. Weichen beide Höhen mehr als 5 cm bzw. 30 % voneinander ab, markiert die App den Sprung („legs tucked?“ bzw. „early landing?“). Export: `algorithmVersion: heuristic-3` mit `takeoffSpeed`, `takeoffHeightCm` und `consistent` pro Sprung. Details: [algorithmen/sprunghoehe.md](algorithmen/sprunghoehe.md#gegenprobe-über-die-absprunggeschwindigkeit-01122026).
+
+**Warum:** Wer die Beine anzieht oder mit gebeugten Knien landet, verlängert die Flugzeit, ohne höher zu springen (bis 15 cm Fehler am 13.11.). Die Absprunggeschwindigkeit hängt davon nicht ab. Mit ±2 g war der Abdruck aber fast immer abgeschnitten, deshalb erst jetzt.
+
+**Verworfen:** Die Absprung-Höhe gleich als Hauptwert anzeigen. Ohne Video-Vergleich mit ±8 g ist ihre Genauigkeit unbekannt, die Flugzeit-Höhe ist geprüft (MAE 2,2 cm). Den Scheitelpunkt aus den IMU-Daten ablesen und die Steigzeit verdoppeln: Im Flug misst der Sensor durchgehend etwa 0 g, der Scheitelpunkt ist im Signal nicht zu sehen.
+
+**Ergebnis:** Synthetische Tests grün (Geschwindigkeit auf 0,08 m/s genau, Markierung bei längerer Flugzeit, keine Schätzung bei abgeschnittenem Abdruck oder ohne Ruhephase). Replay alter ±2-g-Aufnahmen (1 Person): Ruhephase vor 10 von 15 Sprüngen mit Pause, aber nur vor 5 von 13 in einer schnellen Sprungfolge. Für die Genauigkeit gibt es noch keine Aussage.
+
+**App-Seite:** `open_earable_flutter` 2.5.0 dekodiert das kompakte IMU-Format fest mit ±2 g. Das Paket liegt deshalb gepatcht unter `open_wearable/third_party/` und ist per `dependency_overrides` eingebunden. Verworfen: ein Fork auf GitHub (zusätzliches öffentliches Repo) und ein Faktor 4 nur im Activity Tracker (Sensoransicht und Recorder wären falsch geblieben). Folge: Earables mit Standard-Firmware zeigen in unserer App viermal zu große Werte.
+
+**Offen:** Am Gerät mit ±8 g nachtesten (in Ruhe ca. 9,8 m/s²). Danach erste Video-Session mit ±8 g, Toleranz festlegen, ein paar Sprünge absichtlich mit angezogenen Beinen.
+
 ## 2026-11-21: Fester Flugzeit-Offset von 40 ms für die Sprunghöhe
 
 **Was:** Neue Sprung-Session (13 Sprünge) Frame für Frame mit 240-fps-Video verglichen. Danach zieht die App von jeder gemessenen Flugzeit 40 ms ab (`ActivityEngine.jumpFlightOffset`). Der Export trägt jetzt `algorithmVersion: heuristic-2`. Details: [algorithmen/sprunghoehe.md](algorithmen/sprunghoehe.md#video-vergleich-session-4-und-fester-offset-21112026).
