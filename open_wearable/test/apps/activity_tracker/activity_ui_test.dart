@@ -262,6 +262,26 @@ void main() {
     ]);
     expect(c.sessions.every((s) => s.endedAt != null), isTrue);
 
+    // The hold indicator follows the sensor and disappears when ready.
+    await open('Push-ups');
+    final holdIndicator = find.byType(CircularProgressIndicator);
+    double? holdValue() =>
+        tester.widget<CircularProgressIndicator>(holdIndicator).value;
+    expect(find.text('Hold the start position'), findsOneWidget);
+    expect(holdValue(), 0);
+    source.still(20);
+    await tester.pump(const Duration(seconds: 1));
+    expect(holdValue(), closeTo(0.4, 0.01));
+    source.emit(9.80665, gyro: const MotionVector(0, 0, 0.4));
+    await tester.pump(const Duration(seconds: 1));
+    expect(holdValue(), 0);
+    source.still(60);
+    await tester.pump(const Duration(seconds: 1));
+    expect(holdIndicator, findsNothing);
+    expect(find.text('Ready · lower your body'), findsOneWidget);
+    await tester.tap(find.text('End session'));
+    await tester.pumpAndSettle();
+
     // Leaving the tracker releases the wearable without a dialog.
     await tester.pageBack();
     await tester.pumpAndSettle();
