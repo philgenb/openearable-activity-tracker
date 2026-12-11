@@ -82,7 +82,7 @@ class _Replay {
   /// m/s², [flightSamples] free-fall samples, landing. Take-off speed at the
   /// free-fall crossing is about -1 + 0.3 * [push] m/s.
   void countermovement({
-    int flightSamples = 49,
+    int flightSamples = 53,
     double push = 12,
     bool quietStart = true,
   }) {
@@ -197,8 +197,10 @@ void main() {
     expect(slow.jumps.single.heightCm, isNull);
   });
   group('take-off speed cross-check', () {
-    // Speed at the crossing is 2.6 m/s; toe-off is 40 ms later in free fall.
-    const toeOffSpeed = 2.6 - (ActivityEngine.gravity - 0.2) * 0.04;
+    // Speed at the crossing is 2.6 m/s, so a ballistic head flies
+    // 2 * 2.6 / g = 0.53 s: the default 53 flight samples. Both heights then
+    // use the same 40 ms offset, which takes g * 0.04 / 2 off the speed.
+    const toeOffSpeed = 2.6 - ActivityEngine.gravity * 0.02;
     final toeOffHeight =
         toeOffSpeed * toeOffSpeed / (2 * ActivityEngine.gravity) * 100;
 
@@ -209,16 +211,16 @@ void main() {
       final j = r.jumps.single;
       expect(j.takeoffSpeed, closeTo(toeOffSpeed, 0.08));
       expect(j.takeoffHeightCm, closeTo(toeOffHeight, 2));
-      expect(j.heightCm, closeTo(toeOffHeight, 2));
+      expect(j.heightCm, closeTo(j.takeoffHeightCm!, 1.5));
       expect(j.consistent, isTrue);
       expect(j.crossCheck, startsWith('Take-off agrees'));
     });
 
     test('flags a flight longer than the push-off allows', () {
-      // Same push-off, 0.11 s more flight: tucked legs or bent-knee landing.
+      // Same push-off, 0.12 s more flight: tucked legs or bent-knee landing.
       final r = _Replay()..still();
       r.engine.select(ActivityKind.jumps);
-      r.countermovement(flightSamples: 60);
+      r.countermovement(flightSamples: 65);
       final j = r.jumps.single;
       expect(j.takeoffHeightCm, closeTo(toeOffHeight, 2));
       expect(j.heightGapCm, greaterThan(10));

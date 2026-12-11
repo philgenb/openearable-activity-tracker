@@ -54,7 +54,8 @@ class JumpAttempt {
   final double at, flightSeconds;
   final double? heightCm;
 
-  /// Vertical head speed at toe-off in m/s; null if not measurable.
+  /// Vertical take-off speed in m/s, matched to the reported flight time so
+  /// that a clean jump gives the same height both ways; null if not measured.
   final double? takeoffSpeed;
   final String? reason;
 

@@ -342,9 +342,11 @@ class _RepetitionDetector {
 /// remaining systematic error is removed by [ActivityEngine.jumpFlightOffset].
 ///
 /// Independently, the take-off speed is the vertical acceleration integrated
-/// from the last quiet stance (speed zero) to toe-off, taken as the free-fall
-/// crossing plus [ActivityEngine.jumpFlightOffset]. It needs the push-off
-/// unsaturated, so it is only usable with the ±8 g firmware.
+/// from the last quiet stance (speed zero) to the free-fall crossing. From
+/// there the head is taken as ballistic, so the speed predicts a raw flight
+/// of 2v/g. Both estimates get the same [ActivityEngine.jumpFlightOffset]:
+/// the reported speed is g * (2v/g - offset) / 2, i.e. g * offset / 2 less.
+/// It needs the push-off unsaturated, so only the ±8 g firmware works.
 class _JumpDetector {
   static const _freeFall = 3.5, _impact = 12.3;
   static const _armWindow = 2.0, _minFlight = 0.08, _landingWait = 0.12;
@@ -411,17 +413,24 @@ class _JumpDetector {
     _trace.add((t, vertical - _bias, sat));
   }
 
-  /// Vertical speed at toe-off in m/s, or null without a usable window.
+  /// Take-off speed in m/s on the same footing as the reported flight time
+  /// (see class docs), or null without a usable window.
   double? _takeoffSpeed() {
     if (!_anchored) return null;
-    final toeOff = _takeoff + ActivityEngine.jumpFlightOffset;
+    // Until 11.12.2026 this integrated on to crossing + offset, which
+    // subtracted g * offset instead of g * offset / 2 and made the take-off
+    // height about 4 cm lower than the flight height for the same jump.
+    const correction =
+        ActivityEngine.gravity * ActivityEngine.jumpFlightOffset / 2;
     var v = 0.0, previousT = _anchor, previousA = 0.0;
     for (final (t, a, sat) in _trace) {
       if (sat) return null;
-      if (t >= toeOff) {
-        final f = (toeOff - previousT) / (t - previousT);
-        final atToeOff = previousA + (a - previousA) * f;
-        return v + (previousA + atToeOff) / 2 * (toeOff - previousT);
+      if (t >= _takeoff) {
+        final f = (_takeoff - previousT) / (t - previousT);
+        final atCrossing = previousA + (a - previousA) * f;
+        return v +
+            (previousA + atCrossing) / 2 * (_takeoff - previousT) -
+            correction;
       }
       v += (previousA + a) / 2 * (t - previousT);
       previousT = t;
