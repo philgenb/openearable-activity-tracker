@@ -183,6 +183,17 @@ void main() {
     expect(r.jumps.single.legPull, isFalse);
     expect(r.steps, 0);
   });
+  test('jogging with brief unloading still counts steps in step mode', () {
+    // Each stride dips below the free-fall threshold. Once the arming window
+    // after standing still has passed, these dips must not hold steps back.
+    final r = _Replay()..still();
+    for (var i = 0; i < 2000; i++) {
+      r.sample(
+        ActivityEngine.gravity + 7 * math.sin(2 * math.pi * 3 * i / 100),
+      );
+    }
+    expect(r.steps, greaterThan(40));
+  });
   test('clipped impacts keep the height, slow samples do not', () {
     // Flight time only depends on the free-fall crossings, not on the peak.
     final clipped = _Replay()..still();

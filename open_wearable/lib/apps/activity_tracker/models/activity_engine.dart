@@ -414,9 +414,17 @@ class _JumpDetector {
       _settledAfter = -100,
       _previousMagnitude = ActivityEngine.gravity;
   bool _settling = false;
+
+  /// A jump can still end here: a push was allowed within the window that a
+  /// flight starting now could reach back to.
+  bool get _armedRecently =>
+      _recent.isNotEmpty &&
+      _recent.last.$1 - _armedAt < _armWindow + _maxFlight + _confirm;
+
+  /// Steps pause only while an eligible jump may be in progress, so free
+  /// fall while jogging keeps counting once the arming window has passed.
   bool get inMotion =>
-      _pending > 0 ||
-      _recent.isNotEmpty && _recent.last.$1 - _lastFreeFall < 0.3;
+      _armedRecently && (_pending > 0 || _recent.last.$1 - _lastFreeFall < 0.3);
 
   void reset() {
     _still = 0;
@@ -448,9 +456,10 @@ class _JumpDetector {
       _quietCount = 0;
     }
     if (!_anchored) return;
-    if (t - _lastFreeFall > 0.3 &&
-        _pending < 0 &&
-        t - _anchor > _maxIntegration) {
+    // A take-off lies at most [_history] s back from the current sample, and
+    // the speed needs it within [_maxIntegration] s of the anchor. Anything
+    // older can never be used; this also bounds the trace while jogging.
+    if (t - _anchor > _maxIntegration + _history) {
       _anchored = false;
       _trace.clear();
       return;
@@ -535,7 +544,8 @@ class _JumpDetector {
     }
     if (magnitude > _impact &&
         _previousMagnitude <= _impact &&
-        t - _lastFreeFall < 0.3) {
+        t - _lastFreeFall < 0.3 &&
+        _armedRecently) {
       _pending = t;
     }
     return null;
@@ -591,7 +601,9 @@ class _JumpDetector {
     if (p > k) return null;
     final takeoff = _cross(p, _unloaded * gravity);
     final raw = landing - takeoff;
-    var sum = 0.0, firstFreeFall = landing, slow = false;
+    // The landing crossing interpolates towards sample k + 1, so its gap
+    // counts as well.
+    var sum = 0.0, firstFreeFall = landing, slow = r[k + 1].$4;
     for (var i = p; i <= k; i++) {
       sum += r[i].$2;
       slow |= r[i].$4;
