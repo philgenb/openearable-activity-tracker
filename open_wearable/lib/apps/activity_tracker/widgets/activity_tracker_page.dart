@@ -572,7 +572,7 @@ class _ActivityPage extends StatelessWidget {
                         const SizedBox(height: 8),
                         ActivityCaption(
                           jumpMode
-                              ? last?.consistent == false
+                              ? last?.warning == true
                                   ? 'cm · ${last!.crossCheck}'
                                   : 'cm · estimated height'
                               : stepMode

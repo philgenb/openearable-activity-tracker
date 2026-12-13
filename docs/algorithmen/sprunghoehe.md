@@ -1,6 +1,6 @@
 # Sprunghöhe
 
-Stand: 01.12.2026. Code: [`activity_engine.dart`](../../open_wearable/lib/apps/activity_tracker/models/activity_engine.dart), Klasse `_JumpDetector`. Grundlage ist Phils Prototyp vom 06.11.2026.
+Stand: 13.12.2026 (`heuristic-6`). Code: [`activity_engine.dart`](../../open_wearable/lib/apps/activity_tracker/models/activity_engine.dart), Klasse `_JumpDetector`. Grundlage ist Phils Prototyp vom 06.11.2026.
 
 ## Ansatz: Flugzeit
 
@@ -12,13 +12,15 @@ h = g · t² / 8
 
 Das ist dieselbe Methode, die Kontaktmatten und Slow-Motion-Apps nutzen. Sie setzt voraus, dass Absprung- und Landehaltung gleich sind (gestreckte Beine). Seit 01.12.2026 prüft eine zweite Schätzung aus der Absprunggeschwindigkeit genau diese Annahme, siehe [Gegenprobe](#gegenprobe-über-die-absprunggeschwindigkeit-01122026).
 
-**Ablauf im Detektor:**
+**Ablauf im Detektor** (seit 13.12.2026, `heuristic-6`):
 
-1. **Bereit:** Im Sprung-Test immer. Im Schritt-Modus erst nach mindestens 0,5 s ruhig stehen (|a| innerhalb ±0,8 m/s² um die kalibrierte Schwerkraft, Gyro < 0,3 rad/s).
-2. **Abdruck:** innerhalb von 2 s nach der Ruhephase |a| > 12,3 m/s² (≈ 1,25 g).
-3. **Absprung:** die erste Unterschreitung von 3,5 m/s² (≈ 0,36 g) innerhalb von 0,5 s nach dem letzten Abdruck-Sample. Kommt innerhalb von 80 ms wieder ein Sample > 12,3 m/s², drückt der Fuß noch: Die Suche nach dem Absprung beginnt neu, ohne Sperrzeit.
-4. **Landung:** die letzte Überschreitung von 3,5 m/s² vor dem Aufprall (> 12,3 m/s²). Kurze Überschreitungen in der Luft beenden den Flug nicht. Bleibt |a| länger als 120 ms über 3,5 m/s², ohne dass ein Aufprall kommt, wird der Versuch ohne Höhe gemeldet.
-5. Danach 0,8 s Sperrzeit.
+1. **Bereit:** Im Sprung-Test immer. Im Schritt-Modus erst nach mindestens 0,5 s ruhig stehen (|a| innerhalb ±0,8 m/s² um die kalibrierte Schwerkraft, Gyro < 0,3 rad/s). Ein Abdruck zählt nur innerhalb von 2 s danach.
+2. **Landung:** |a| steigt über 12,3 m/s², nachdem in den 0,3 s davor Freifall (< 3,5 m/s²) war. Die Landung gilt erst, wenn 0,15 s lang kein Freifall mehr kommt. Sonst war es eine Spitze in der Luft (Beine anziehen). Landezeit = letzte Überschreitung von 3,5 m/s² vor dem Aufprall.
+3. **Absprung, rückwärts gesucht:** Im Puffer der letzten 1,3 s sucht der Detektor alle Phasen über 12,3 m/s² zwischen 0,95 s und 0,08 s vor der Landung. Der **Haupt-Abdruck** ist die Phase mit dem größten Impuls (Summe von |a| − g). Absprung = erste Unterschreitung von 0,75 g danach. Phasen, die noch zum Aufprall der vorigen Landung gehören, zählen nicht.
+4. **Flugzeit** = Landung − Absprung − 58 ms (`jumpFlightOffset`). Gültig bei 0,12–0,85 s Rohzeit.
+5. **Warnung „Beine angezogen?“** (`legPull`), wenn nach dem Haupt-Abdruck noch eine Phase über 12,3 m/s² kommt, |a| in der Luft im Mittel über 4,5 m/s² liegt oder zwischen Absprung und erstem Freifall-Sample mehr als 0,1 s liegen. Die Höhe bleibt gültig.
+
+Die bis 12.12. geltende Regel „Spitze innerhalb von 80 ms nach dem Absprung = Fuß drückt noch, Suche beginnt neu“ ist entfallen, siehe [Umbau 13.12.](#umbau-absprung-am-ende-des-haupt-abdrucks-heuristic-6-13122026).
 
 Die Ruhephase im Schritt-Modus verhindert, dass die kurzen Flugphasen beim Joggen als Sprünge zählen. Im Sprung-Test hat der Nutzer Sprünge angekündigt, dort reicht Abdruck plus Freifall.
 
@@ -26,14 +28,16 @@ Die Ruhephase im Schritt-Modus verhindert, dass die kurzen Flugphasen beim Jogge
 
 | Parameter | Wert | Bedeutung |
 | --- | --- | --- |
-| Freifall-Schwelle | 3,5 m/s² | Absprung und Landung |
-| Abdruck/Aufprall | 12,3 m/s² | Abdruck vor dem Sprung, Bestätigung der Landung |
-| Gültige Flugzeit | 0,12–0,85 s | entspricht ca. 1,8–89 cm |
+| Freifall-Schwelle | 3,5 m/s² (0,36 g) | Landung und Freifall-Erkennung. Aus dem Prototyp vom 06.11.2026, gegen Video geprüft |
+| Absprung-Schwelle | 0,75 g | Kopf entlastet nach dem Haupt-Abdruck. 5–9,8 m/s² liefern fast dasselbe, 3,5 m/s² ist deutlich schlechter (13.12.2026, 45 Sprünge) |
+| Abdruck/Aufprall | 12,3 m/s² | Abdruck-Phasen und Aufprall |
+| Landebestätigung | 0,15 s | so lange kein Freifall nach dem Aufprall |
+| Suchfenster Absprung | 0,08–0,95 s vor der Landung | Puffer 1,3 s |
+| Gültige Flugzeit | 0,12–0,85 s Rohzeit | entspricht ca. 1,8–89 cm |
 | Mindestrate | 40 Hz | langsamere Samples → keine Höhe |
-| Bereitschaftsfenster | 2 s | Zeit zwischen Ruhe und Abdruck (nur Schritt-Modus relevant) |
-| Mindestflugzeit | 80 ms | Aufprall-Sample davor = Fuß drückt noch |
-| Landewartezeit | 120 ms | so lange über 3,5 m/s² ohne Aufprall = keine Landung |
-| `jumpFlightOffset` | 40 ms | wird von jeder gemessenen Flugzeit abgezogen, am Video gefittet (21.11.2026). Gültige Flugzeit und Mindestflugzeit gelten für die Rohzeit |
+| Bereitschaftsfenster | 2 s | Zeit zwischen Ruhe und Abdruck (nur Schritt-Modus) |
+| `jumpFlightOffset` | 58 ms | Median über 36 saubere Video-Sprünge (13.12.2026), vorher 40 ms mit der 0,36-g-Schwelle |
+| Warnung angezogene Beine | Spitze nach Haupt-Abdruck, Mittel in der Luft > 4,5 m/s² oder > 0,1 s bis Freifall | an Session 1, 5, 8 abgelesen |
 
 ## Änderungen gegenüber dem Prototyp (07.11.2026)
 
@@ -243,6 +247,135 @@ Lokale Auswertung: `takeoff_check.py` (Rohdaten bleiben lokal).
 - Schritte und Wiederholungen behandeln Werte über 19,4 m/s² weiter als harten Stoß (alte 2-g-Grenze), damit sich ihr Verhalten nicht ändert. Ob die Grenze mit ±8 g fallen kann, z. B. für Laufschritte, ist ungeprüft.
 - Die App dekodiert das kompakte IMU-Format seit 01.12.2026 mit dem 8-g-Faktor. Dafür liegt `open_earable_flutter` 2.5.0 gepatcht unter [`open_wearable/third_party/`](../../open_wearable/third_party/open_earable_flutter/README.md). Ein Earable mit Standard-Firmware (±2 g) liefert damit viermal zu große Werte, der Tracker meldet dann „IMU range mismatch · check firmware“. Am Gerät noch nicht nachgetestet.
 
+### Session 7: angezogene Beine und Video ohne Bodenkontakt (12.12.2026)
+
+**Aufbau:** 1 Person (JP), OpenEarable-CBE6 mit ±8 g, 100 Hz, App-Stand `19f73a5` (`heuristic-4`), Sprung-Test mit 17 Sprüngen in 75 s. Die Testperson hat bewusst zwischen gestreckten und angezogenen Beinen gewechselt, um die Markierung „legs tucked?“ auszuprobieren. Welcher Sprung welche Technik hatte, ist nicht protokolliert. Referenz: Pixel-Slow-Motion mit 240 fps (`capture.fps` gesetzt), Kamera in der Hand auf Schienbeinhöhe. Ein Replay der Roh-CSV reproduziert alle exportierten Werte exakt.
+
+**Einschränkung der Referenz:** Die Füße sind im Stand unterhalb des Bildrands. Sichtbar ist nur der Teil des Flugs, in dem die Zehen über dem Bildrand sind. Abheben und Landen lassen sich deshalb nicht ablesen. Ausgewertet wurde stattdessen automatisch, in welchen Frames die türkisen Sockenspitzen zu sehen sind (Dauer `τ`). Weil die Füße dann sicher in der Luft sind, ist `τ` eine **Untergrenze der echten Flugzeit** und `g·τ²/8` eine Untergrenze der Höhe. 15 von 17 Sprüngen sind so sichtbar. Sprung 2 und 3 (App 8,3 und 4,0 cm) kommen nicht über den Bildrand. Die Uhren wurden an den Flugmitten der 6 Sprünge ohne Auffälligkeiten ausgerichtet (Rest-Streuung < 10 ms, Drift 2 ms/s).
+
+**Befund:**
+
+| Gruppe | Sprünge | App-Absprung relativ zum Video | App-Höhe gegen Untergrenze |
+| --- | --- | --- | --- |
+| sauber | 7, 9, 10, 13, 14, 16 | Zehen erscheinen 6–48 ms **nach** dem App-Absprung und verschwinden 16–48 ms vor der App-Landung (symmetrisch) | über der Untergrenze, bei 14 und 16 knapp darunter (−0,3 und −1,8 cm) |
+| zu später Absprung | 4, 5, 6, 8, 12, 15, 17 | Zehen sind schon 20–180 ms **vor** dem App-Absprung in der Luft | 5–18 cm **unter** der Untergrenze, z. B. Sprung 5: 10,6 cm gegenüber mindestens 23,5 cm, Sprung 15: 4,2 gegenüber mindestens 22,1 cm |
+| früher Absprung | 1, 11 | App-Absprung 78 bzw. 102 ms vor dem Erscheinen der Zehen, Landung passt | über der Untergrenze (19,4 ≥ 15,0 und 14,2 ≥ 8,7 cm) |
+
+**Ursache (Roh-CSV, Sample für Sample geprüft):** Direkt nach dem Abheben ist der Kopf bei diesen Sprüngen nicht im freien Fall, sondern hängt 30–200 ms lang bei 0,3–0,7 g (3–7 m/s²), teils mit Spitzen über 12 m/s². Vermutlich bremst das Anziehen der Beine den Rumpf. Bei Sprung 5–8 kommen die Füße auch am höchsten ins Bild. Daraus entstehen drei verschiedene Fehler:
+
+- **Absprung verworfen (Sprung 15):** Die erste Unterschreitung war richtig. Danach blieb |a| über 120 ms knapp über der Schwelle, und der Detektor hielt den Absprung für einen Einbruch beim Stehen. Den neuen Absprung setzte er 180 ms später.
+- **Schwelle zu spät (Sprung 4, 5, 8, 12):** |a| fällt erst 30–70 ms nach dem Erscheinen der Zehen unter 3,5 m/s². Es gibt keinen Neustart, die Schwelle greift einfach zu spät.
+- **Spitze in der Luft (Sprung 6, 17):** Bei 6 kommt eine Spitze über 12,3 m/s² weniger als 80 ms nach dem Absprung, obwohl die Zehen schon zu sehen sind. Der Detektor nimmt an, der Fuß drücke noch. Bei 17 wird eine Spitze mitten im Flug als Landung gewertet.
+
+Am 13.11. gab es dasselbe bei Sprung 4 und 8 mit hochgezogenen Beinen (−116 bzw. −120 ms). Meine erste Erklärung vom selben Tag („eine zweite Spitze setzt den Absprung neu“) trifft nur auf Sprung 6 zu.
+
+**Folgen für die Gegenprobe:**
+
+- Die Integration der Absprunggeschwindigkeit endet am selben, zu späten Absprung. Bei Sprung 5 liefern deshalb beide Methoden fast denselben falschen Wert (10,6 und 9,7 cm, „consistent“), obwohl der Sprung mindestens 23,5 cm hoch war. Die Gegenprobe erkennt diesen Fehler nicht, weil beide Werte am gleichen Zeitpunkt hängen.
+- Eine Absprung-Höhe gab es nur bei 8 von 17 Sprüngen (keine Ruhephase vor den anderen). Davon 4 „consistent“ (2, 5, 11, 14) und 3 markiert: 1 und 8 mit Absprung-Höhe 35,0 und 32,5 cm gegen Flugzeit 19,4 und 19,7 cm („early landing?“), 12 mit 2,9 gegen 8,9 cm („legs tucked?“).
+- Die Markierungen zeigen in die falsche Richtung. Am Ohr machen angezogene Beine die gemessene Flugzeit **kürzer**, nicht länger. „legs tucked?“ kommt aber nur, wenn die Flugzeit-Höhe über der Absprung-Höhe liegt. Das erklärt den Eindruck der Testperson, dass die Markierung „mal greift und mal nicht“.
+
+**Vergleich mit früheren Sessions:** Am Flugzeit-Teil hat sich seit 21.11. nichts geändert (Session 6 lief mit `heuristic-3`, der Unterschied betrifft nur die Absprung-Höhe). Der Detektor ist also nicht schlechter geworden. Session 7 enthält aber viel mehr Sprünge mit angezogenen Beinen als Session 4 (13 saubere Sprünge, MAE 1,4 cm). Für saubere Sprünge passt das Timing weiter: Absprung und Landung liegen symmetrisch um die sichtbare Flugphase.
+
+**Fix (12.12.2026, `heuristic-5`):** Kam der Freifall weniger als 80 ms nach dem Absprung zurück und bleibt |a| danach länger als 120 ms ohne Aufprall über der Schwelle, wird der Absprung nur noch verworfen, wenn |a| wieder über 0,75 g liegt, also beim Stehen. Bleibt der Kopf darunter, behält der Detektor den ersten Absprung. Der Sprung wird dann als `legPull` markiert, und die App zeigt „Legs pulled up? · take-off kept“. Außerdem setzt eine Aufprall-Spitze den Absprung nur noch neu, wenn sie innerhalb von 80 ms nach dem Absprung kommt. So stand es schon im Code-Kommentar, umgesetzt war aber eine andere Bedingung. Auf den vorhandenen Daten ändert dieser zweite Teil nichts.
+
+Replay aller Sessions mit Rohdaten:
+
+| Session | Referenz | Änderung |
+| --- | --- | --- |
+| 2, 4, 5 | Video mit Bodenkontakt | keine, alle 28 Sprünge identisch |
+| 6 | keine | Sprung 7: 10,9 → 23,1 cm. Die Absprung-Höhe liegt jetzt bei 30,3 cm und stimmt innerhalb der Toleranz (vorher 5,0 cm, markiert) |
+| 7 | Untergrenze aus Video | Sprung 15: 4,2 → 19,7 cm (Untergrenze 22,1 cm). Alle anderen unverändert |
+
+Die anderen Fehler bleiben: Schwelle zu spät (4, 5, 8, 12) und Spitze in der Luft (6, 17). Diese Sprünge sind weiter zu niedrig und nicht markiert. `legPull` ist deshalb **kein vollständiger Detektor** für angezogene Beine. Die Markierung zeigt nur an, dass der Absprung behalten wurde. Test: `a partly unloaded head after take-off keeps the take-off` schlägt ohne den Fix fehl.
+
+**Verworfen (Prototyp, lokal `s7_variant.py`):**
+
+**Nächste Schritte:**
+
+1. Video-Session mit Kamera **auf einem Stativ, Linse auf Bodenhöhe, Füße mit Boden im Bild**, etwa 2 m Abstand. Protokoll pro Sprung: gestreckt oder angezogen. Etwa 10 + 10 Sprünge, vor jedem 1 s ruhig stehen.
+2. Daran die verbleibenden Fehler angehen: Schwelle für den Absprung höher legen (z. B. 5–7 m/s²) und den Offset neu fitten, Spitzen in der Luft nach Dauer und Gyro von Abdruck und Landung unterscheiden. Eine Landung erkennt man daran, dass danach kein Freifall mehr kommt. Dafür müsste die Entscheidung etwa 100 ms verzögert werden.
+3. Die Markierung „legs tucked?“ der Gegenprobe ersetzen. Sie setzt voraus, dass die Flugzeit bei angezogenen Beinen länger wird, am Ohr wird sie kürzer.
+4. Die Live-Anzeige zeigt im Sprung-Modus immer „Ready for next jump“, auch ohne die 0,2-s-Ruhephase, die die Absprung-Höhe braucht. In Session 7 gab es sie nur vor 8 von 17 Sprüngen. Die Anzeige sollte sagen, ob die Gegenprobe möglich ist.
+
+Lokale Auswertung: `s7_imu.py`, `s7_teal.py`, `s7_video.py`, `s7_variant.py` (Rohdaten und Video bleiben lokal).
+
+### Session 8: Video mit Bodenkontakt (13.12.2026)
+
+**Aufbau:** 1 Person (JP), OpenEarable-CBE6 mit ±8 g, 100 Hz, App-Stand `heuristic-4` (der Fix vom 12.12. war noch nicht auf dem Gerät), Sprung-Test mit 16 Sprüngen in 72 s. Technik pro Sprung nicht protokolliert. Referenz: Pixel-Slow-Motion mit 240 fps, Handy frontal auf dem Boden, **Füße und Boden im Bild**, Zollstock an der Wand. Abheben = letzter Frame mit Zehenkontakt, Landung = erster Frame mit Kontakt, von Hand an Bildstreifen abgelesen (der Schatten unter dem Fuß hilft, ±2 Frames ≈ ±8 ms pro Ende). Zeitbasis: Die Landungen von Sprung 5–13 stimmen bei 240 fps auf ±12 ms mit den Landungen der IMU überein.
+
+**Abdeckung:** Im Video sind die App-Sprünge 4–13. Sprung 4 liegt im Anlauf am Videoanfang, dort ist die Zeitbasis unklar. Ausgewertet sind 8 Sprünge mit App-Höhe und ein Sprung, den die App nicht erkannt hat.
+
+| Nr | Flug Video | Höhe Video | Flug App | Höhe App | Diff | Füße am höchsten Punkt |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5 | 0,250 s | 7,7 cm | 0,204 s | 5,1 cm | −2,6 cm | im Bild |
+| 6 | 0,342 s | 14,3 cm | 0,247 s | 7,5 cm | −6,8 cm | im Bild |
+| 7 | 0,538 s | 35,4 cm | 0,422 s | 21,8 cm | −13,6 cm | oben raus, Grätsche (±4 Frames) |
+| 8 | 0,546 s | 36,5 cm | – | – | – | Hocksprung in tiefe Hocke, **nicht erkannt** |
+| 9 | 0,504 s | 31,2 cm | 0,386 s | 18,3 cm | −12,9 cm | oben raus |
+| 10 | 0,333 s | 13,6 cm | 0,331 s | 13,4 cm | −0,2 cm | im Bild |
+| 11 | 0,425 s | 22,1 cm | 0,343 s | 14,5 cm | −7,7 cm | oben raus |
+| 12 | 0,500 s | 30,7 cm | 0,402 s | 19,8 cm | −10,8 cm | oben raus |
+| 13 | 0,538 s | 35,4 cm | 0,469 s | 27,0 cm | −8,5 cm | oben raus |
+
+Über 8 Sprünge: **MAE 7,9 cm, Bias −7,9 cm**, Max. 13,6 cm, Flugzeit-MAE 78 ms. „Oben raus“ heißt: Die Füße verlassen das Bild nach oben, die Beine waren deutlich angezogen. Den Hocksprung (Nr. 8) übersieht die App. Sie meldet 0,9 s später beim Aufstehen aus der Hocke einen Schein-Sprung von 1,9 cm (App-Nr. 8).
+
+**Ursache:** Die Landung passt bei allen Sprüngen (±12 ms). Der Fehler liegt beim Absprung: Die App setzt ihn 30–80 ms nach dem Abheben der Zehen. Zwischen Abdruck und Freifall hängt |a| am Kopf noch bei 0,4–1 g, und kurz nach dem Abheben kommen beim Anziehen der Beine Spitzen über 12,3 m/s², die der Detektor als „Fuß drückt noch“ liest. Der 40-ms-Offset kommt obendrauf. Damit bestätigt Session 8 mit echter Referenz, was Session 7 nur als Untergrenze zeigen konnte.
+
+**Replay mit `heuristic-5`:** Alle Höhen unverändert. Nur der Schein-Sprung Nr. 8 bekommt keine Höhe mehr (`legPull`). Der Fix vom 12.12. hilft hier also nicht.
+
+**Varianten** (lokal, dieselben 8 Sprünge):
+
+| Variante | MAE | Bias | Max. |
+| --- | --- | --- | --- |
+| App (`heuristic-4`) | 7,9 cm | −7,9 cm | 13,6 cm |
+| ohne 40-ms-Offset | 5,1 cm | −4,3 cm | 9,3 cm |
+| Absprung am Ende des Haupt-Abdrucks (längste Phase > 12,3 m/s²) | 3,8 cm | −3,8 cm | 10,8 cm |
+| dasselbe ohne Offset | 4,0 cm | +0,3 cm | 6,7 cm |
+
+Die Variante „Ende des Haupt-Abdrucks“ trifft Sprung 6, 7 und 9 auf 0,3 cm und lässt den sauberen Sprung 10 unverändert. An 5, 11, 12 und 13 ändert sie nichts. Am 12.12. war sie verworfen worden, weil sie saubere Sprünge um etwa 70 ms verlängert. Das zeigt sich hier nicht. Gegen alle Video-Sessions geprüft und am selben Tag übernommen, siehe nächster Abschnitt.
+
+**Gegenprobe:** Die Absprung-Höhe endet am selben zu späten Absprung und liegt bei den großen Sprüngen ebenfalls viel zu niedrig (Sprung 9: 13,1 cm, Sprung 12: 13,6 cm gegenüber 31 cm im Video). Markiert war keiner der Sprünge im Video.
+
+**Nächste Schritte:** Variante gegen alle Video-Sessions replayen, Offset danach neu fitten, nächste Session pro Sprung notieren, ob gestreckt oder angezogen.
+
+Lokale Auswertung: `s8_teal.py`, `s8_feet.py`, `s8_strip.sh`, `s8_compare.py` (Bildstreifen unter `s8_strips/`, Rohdaten und Video bleiben lokal).
+
+## Umbau: Absprung am Ende des Haupt-Abdrucks (`heuristic-6`, 13.12.2026)
+
+**Warum:** Session 7 und 8 zeigen, dass der Absprung mit angezogenen Beinen 30–120 ms zu spät kam. Schuld war vor allem die Neustart-Regel („doppelter Absprung“): Spitzen beim Anziehen der Beine sahen aus wie ein zweiter Abdruck.
+
+**Datengrundlage:** alle Sessions mit Video-Referenz, zusammen 45 Sprünge von 2 Personen. Session 1 (8 Sprünge), 2 (9), 4 (13) und 5 (6, zweite Person, teils 120/30 fps) mit ±2 g, Session 8 (9 Sprünge) mit ±8 g. „Sauber“ heißt: laut Notiz bzw. Video keine angezogenen Beine und kein Doppelhüpfer, das sind 36 Sprünge. 9 Sprünge mit angezogenen Beinen. Session 7 hat nur Untergrenzen aus dem Video und ging nur als Plausibilitätscheck ein.
+
+**Vorgehen:** Prototyp in Python (`algo/proto.py`), Gitter über Absprung-Schwelle (3,5–9,8 m/s²) und Offset, bewertet mit Leave-one-session-out: Offset an vier Sessions fitten, an der fünften messen. Danach Port nach Dart und Replay aller Aufnahmen mit `tool/replay_activity_trace.dart` (`algo/eval_dart.py`).
+
+**Ergebnis (Replay der App, Höhenfehler gegen Video):**
+
+| Gruppe | n | alt (`heuristic-5`) MAE | neu MAE | neu Bias | neu Max. | neu ≤ 2 cm |
+| --- | --- | --- | --- | --- | --- | --- |
+| saubere Sprünge | 36 | 2,3 cm | **1,5 cm** | −0,2 cm | 4,5 cm | 72 % |
+| angezogene Beine | 9 | 9,4 cm (1 ohne Höhe) | **1,5 cm** | −0,5 cm | 3,4 cm | 67 % |
+| zweite Person (Session 5) | 6 | 3,4 cm | 2,1 cm | +1,1 cm | 3,4 cm | 50 % |
+
+Leave-one-session-out im Prototyp: saubere Sprünge 1,6 cm MAE (max. 4,8 cm), angezogene 1,5 cm. Pro Session (sauber): S1 0,7, S2 2,0, S4 1,5, S5 2,4, S8 0,3 cm.
+
+- Kein Sprung verpasst. Den Hocksprung aus Session 8, den `heuristic-4` übersah, erkennt die App jetzt (40,0 statt 36,5 cm). Der Schein-Sprung beim Aufstehen aus der Hocke ist weg.
+- Session 7: Alle Höhen liegen jetzt über den Untergrenzen aus dem Video. Vorher lagen viele darunter.
+- Kleine Sprünge (< 6 cm) kommen 1–3 cm zu hoch heraus (Session 4 und 5). Der feste Offset passt für sie schlechter.
+
+**Warnungen:**
+
+- „Legs pulled up?“ (`legPull`) markiert 7 von 9 Sprüngen mit angezogenen Beinen und 2 von 36 sauberen. Auf ±8 g kommt die Gegenprobe dazu: In Session 8 lag die Absprung-Höhe bei 5 von 6 angezogenen Sprüngen 8–31 cm über der Flugzeit-Höhe. Zusammen zeigt die App bei allen 6 eine Warnung, bei den 3 sauberen einmal.
+- „Landed on bent knees?“, wenn die Flugzeit-Höhe mehr als 5 cm bzw. 30 % über der Absprung-Höhe liegt. Physikalisch zu erwarten, im Video aber noch nicht vorgekommen, also **ungeprüft**.
+- Bis 12.12. bedeutete eine längere Flugzeit „Beine angezogen?“. Die Daten zeigen das Gegenteil: Mit angezogenen Beinen kam die Flugzeit-Höhe zu *niedrig* heraus, weil der Absprung zu spät gesetzt wurde. Die Texte sind entsprechend getauscht.
+
+**Verworfen:**
+
+- Absprung bei 3,5 m/s² nach dem Haupt-Abdruck: bei angezogenen Beinen 5,0 cm MAE, einzelne saubere Sprünge bis 14 cm daneben.
+- Offset abhängig von der Flugzeit (linear): im Leave-one-session-out nicht besser als der feste Wert.
+
+**Grenzen:** 2 Personen, 4 von 5 Sessions mit ±2 g. Die Absprung-Höhe der ±2-g-Sessions ist wegen abgeschnittener Abdrücke nicht aussagekräftig, die Gegenprobe ist deshalb nur an Session 8 (6 + 3 Sprünge) bewertet. Die Einordnung „angezogen“ beruht bei Session 1, 2, 5 auf Notizen, bei Session 8 auf dem Video.
+
 ## Verworfene Alternativen
 
 - **Abhebegeschwindigkeit integrieren** (`h = v²/2g`) als Ersatz für die Flugzeit: Seit 01.12.2026 als Gegenprobe umgesetzt (siehe oben), aber noch nicht als Hauptwert, weil die Referenz fehlt.
@@ -251,10 +384,11 @@ Lokale Auswertung: `takeoff_check.py` (Rohdaten bleiben lokal).
 
 ## Bekannte Grenzen
 
+- Angezogene Beine: Bis 12.12. hat die App die Höhe um bis zu 14 cm unterschätzt. Seit `heuristic-6` liegt der Fehler dort bei 1,5 cm MAE (9 Sprünge, Video). Die Warnung erkennt 7 von 9 solcher Sprünge allein am Signal.
 - Landet jemand mit stark gebeugten Knien, wird die Flugzeit länger und die Höhe überschätzt. Das ist eine Eigenschaft der Methode, nicht des Sensors.
 - Die Schwellen sind an einer einzigen Hardware-Aufnahme (1 Person) und synthetischen Signalen geprüft.
 - Messbereich: bis 30.11.2026 ±2 g (Firmware-Standard), seit 01.12.2026 ±8 g auf umgestellten Earables (bestätigt: OpenEarable-CBE6). Ein Earable mit Standard-Firmware liefert in der angepassten App falsche Werte und kalibriert nicht.
-- Referenz bisher nur Video von einer Person (30 Sprünge). Dort ist die Flugzeit am Ohr systematisch etwa 40 ms zu lang, das korrigiert `jumpFlightOffset`. Ob das für andere Personen gilt, ist offen.
+- Referenz bisher Video von 2 Personen (45 Sprünge, davon 6 der zweiten Person). Die Flugzeit am Ohr ist systematisch etwa 58 ms zu lang, das korrigiert `jumpFlightOffset`. Ob das für weitere Personen gilt, ist offen.
 
 ## Evaluationsplan
 

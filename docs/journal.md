@@ -2,6 +2,32 @@
 
 Neueste Einträge oben. Format siehe [README](README.md#journal-eintrag).
 
+## 2026-12-13: Absprung am Ende des Haupt-Abdrucks (`heuristic-6`)
+
+**Was:** Neuer Sprung-Detektor. Er sucht den Absprung erst nach der Landung, rückwärts: Ende der stärksten Abdruck-Phase, dann Unterschreitung von 0,75 g. Die Neustart-Regel („doppelter Absprung“) ist entfallen, `jumpFlightOffset` steigt von 40 auf 58 ms. Die Landung gilt erst, wenn 0,15 s kein Freifall mehr folgt. Dazu kommen eine Warnung bei angezogenen Beinen und getauschte Texte der Gegenprobe. Details: [algorithmen/sprunghoehe.md](algorithmen/sprunghoehe.md#umbau-absprung-am-ende-des-haupt-abdrucks-heuristic-6-13122026).
+
+**Ergebnis:** Replay aller Video-Sessions (2 Personen, 45 Sprünge): saubere Sprünge 1,5 cm MAE statt 2,3 cm, angezogene Beine 1,5 cm statt 9,4 cm, kein Sprung verpasst. Leave-one-session-out 1,6 cm. Die Warnung markiert 7 von 9 angezogenen und 2 von 36 sauberen Sprüngen.
+
+**Warum so:** Die Spitzen beim Anziehen der Beine kommen erst nach dem Abheben. Der stärkste Abdruck ist dagegen immer der echte. Verworfen: Schwelle 3,5 m/s² nach dem Haupt-Abdruck (angezogen 5,0 cm MAE) und ein flugzeitabhängiger Offset (nicht besser).
+
+**Offen:** Warnung „gebeugte Knie bei der Landung“ ungeprüft. Nächste Session mit Video und notierter Technik pro Sprung, möglichst weitere Personen.
+
+## 2026-12-13: Session 8, Video mit Bodenkontakt bestätigt den zu späten Absprung
+
+**Was:** Sprung-Session mit 16 Sprüngen (1 Person, CBE6, ±8 g, 100 Hz, `heuristic-4`), 240-fps-Video vom Boden mit Füßen und Boden im Bild. 8 Sprünge mit App-Höhe auswertbar. Details: [algorithmen/sprunghoehe.md](algorithmen/sprunghoehe.md#session-8-video-mit-bodenkontakt-13122026).
+
+**Ergebnis:** Alle 8 Höhen zu niedrig, MAE 7,9 cm (max. 13,6 cm). Die Landung stimmt auf ±12 ms, der Absprung kommt 30–80 ms zu spät, vor allem mit angezogenen Beinen. Der saubere Sprung 10 liegt 0,2 cm daneben. Ein Hocksprung wurde nicht erkannt, dafür beim Aufstehen ein Schein-Sprung gemeldet. `heuristic-5` ändert an den Höhen nichts.
+
+**Entscheidung:** Noch keine Codeänderung. Die Variante „Absprung am Ende des Haupt-Abdrucks“ senkt den Fehler hier auf 3,8 cm, ohne den sauberen Sprung zu verschlechtern, muss aber erst gegen die älteren Video-Sessions laufen.
+
+## 2026-12-12: Session 7, angezogene Beine verschieben den Absprung
+
+**Was:** Sprung-Session mit 17 Sprüngen (1 Person, CBE6, ±8 g, 100 Hz, `heuristic-4`), abwechselnd mit gestreckten und angezogenen Beinen, dazu 240-fps-Video. Die Füße waren im Stand außerhalb des Bildes, deshalb dient die sichtbare Flugphase der Socken nur als Untergrenze. Details: [algorithmen/sprunghoehe.md](algorithmen/sprunghoehe.md#session-7-angezogene-beine-und-video-ohne-bodenkontakt-12122026).
+
+**Ergebnis:** Bei 7 von 15 sichtbaren Sprüngen setzt die App den Absprung 20–180 ms zu spät, weil der Kopf direkt nach dem Abheben noch bei 0,3–0,7 g hängt (vermutlich durch das Anziehen der Beine). Diese Sprünge liegen 5–18 cm unter der Untergrenze aus dem Video. Saubere Sprünge passen weiter. Die Absprung-Gegenprobe erkennt den Fehler nicht, weil sie am selben Zeitpunkt endet, und ihre Markierung „legs tucked?“ zeigt in die falsche Richtung.
+
+**Entscheidung:** Nur der eindeutig falsche Fall ist behoben (`heuristic-5`): Bleibt der Kopf nach einem richtigen ersten Absprung länger als 120 ms knapp über der Freifall-Schwelle, aber unter 0,75 g, verwirft der Detektor den Absprung nicht mehr. Der Sprung wird als `legPull` markiert. Replay: Session 2, 4 und 5 (Video mit Bodenkontakt) bleiben identisch. Session 7, Sprung 15: 4,2 → 19,7 cm. Session 6, Sprung 7: 10,9 → 23,1 cm, die Gegenprobe stimmt jetzt. Zu späte Schwelle und Spitzen in der Luft bleiben offen, bis es ein Video mit sichtbarem Bodenkontakt gibt. Verworfen: Absprung nach dem längsten Abdruck (verlängert auch saubere Sprünge um etwa 70 ms).
+
 ## 2026-12-11: Absprung-Höhe auf dieselbe 40-ms-Regel wie die Flugzeit umgestellt
 
 **Was:** Die Absprunggeschwindigkeit wird jetzt bis zur Freifall-Unterschreitung integriert. Danach wird wie bei der Flugzeit-Methode der 40-ms-Offset abgezogen: `v − g · 0,02`. Vorher lief die Integration 40 ms weiter. Das zog `g · 0,04` ab, und die Absprung-Höhe lag dadurch für denselben Sprung rund 4 cm zu tief. Details: [algorithmen/sprunghoehe.md](algorithmen/sprunghoehe.md#erste-session-mit-8-g-09122026).

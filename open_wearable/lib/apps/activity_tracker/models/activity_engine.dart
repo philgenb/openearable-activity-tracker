@@ -19,12 +19,11 @@ class ActivityEngine {
 
   /// Subtracted from every measured jump flight time, in seconds.
   ///
-  /// At the ear, the free-fall crossing comes about 40 ms before toe-off seen
-  /// on 240 fps video, so raw flights are too long. Fitted as the median error
-  /// over 30 video-referenced jumps (1 person, 13.11. and 21.11.2026); fitting
-  /// on two sessions and testing on the third gave 38–45 ms and cut the
-  /// flight-time MAE from 44 to 26 ms. Refit once several people are measured.
-  static const jumpFlightOffset = 0.040;
+  /// The head drops below 0.75 g after the push-off about 58 ms before the
+  /// toes leave the ground on video. Median over 36 clean video jumps
+  /// (2 people, 5 sessions, 13.11.-13.12.2026, sd 26 ms); leave-one-session-out
+  /// height MAE 1.6 cm. Until 13.12.2026: 40 ms with a 0.36 g crossing.
+  static const jumpFlightOffset = 0.058;
 
   /// Accelerometer range per axis. The group's OE2 firmware runs the BMI160
   /// at ±8 g since 01.12.2026 (previously ±2 g).
@@ -352,28 +351,43 @@ class _RepetitionDetector {
 
 /// Flight-time jump detector: h = g * t² / 8.
 ///
-/// Take-off is the first free-fall crossing after the last push sample; the
-/// flight ends at the last free-fall up-crossing before the landing impact.
-/// Right after toe-off the head still oscillates around the threshold for up
-/// to 0.2 s, and in-air leg movement can lift it briefly, so neither may end
-/// the flight. A sample above the impact level within [_minFlight] of take-off
-/// means the feet are still pushing and restarts the take-off search.
+/// Landing is the last free-fall up-crossing before an impact. The impact is
+/// only accepted once no free fall follows for [_confirm] s; a spike that is
+/// followed by free fall again came from pulling the legs up mid-air.
 ///
-/// Only threshold crossing times enter the height, so saturated take-off or
-/// landing peaks do not affect it. Crossings are interpolated between samples.
-/// Compared with 240 fps video (1 person, 17 jumps, 15.11.2026) this halved
-/// the flight-time error versus the previous last-crossing take-off. The
-/// remaining systematic error is removed by [ActivityEngine.jumpFlightOffset].
+/// Take-off is looked up backwards once the landing is known (13.12.2026).
+/// The main push is the run above [_impact] with the largest impulse before
+/// the flight; the head counts as off the ground at the first crossing below
+/// [_unloaded] g after it. Later spikes do not move the take-off: until
+/// 13.12. a spike within 80 ms restarted the search, and with the legs pulled
+/// up that put the take-off 30-120 ms late (Session 7 and 8 video). Toe-off
+/// follows the head crossing by [ActivityEngine.jumpFlightOffset].
+///
+/// Against 240/120 fps video (2 people, 45 jumps, 5 sessions) this gives a
+/// height MAE of 1.5 cm for clean jumps and for jumps with pulled-up legs
+/// alike; leave-one-session-out 1.6 cm. Crossings are interpolated between
+/// samples, so saturated peaks do not matter.
 ///
 /// Independently, the take-off speed is the vertical acceleration integrated
-/// from the last quiet stance (speed zero) to the free-fall crossing. From
-/// there the head is taken as ballistic, so the speed predicts a raw flight
-/// of 2v/g. Both estimates get the same [ActivityEngine.jumpFlightOffset]:
-/// the reported speed is g * (2v/g - offset) / 2, i.e. g * offset / 2 less.
+/// from the last quiet stance (speed zero) to the head crossing, minus
+/// g * offset / 2 so that a clean jump gives the same height both ways.
 /// It needs the push-off unsaturated, so only the ±8 g firmware works.
 class _JumpDetector {
   static const _freeFall = 3.5, _impact = 12.3;
-  static const _armWindow = 2.0, _minFlight = 0.08, _landingWait = 0.12;
+  static const _armWindow = 2.0, _confirm = 0.15, _history = 1.3;
+
+  /// Longest flight looked at, and the shortest raw flight counted as a jump.
+  static const _maxFlight = 0.95, _minRaw = 0.12, _maxRaw = 0.85;
+
+  /// Share of gravity below which the head counts as off the ground.
+  static const _unloaded = 0.75;
+
+  /// Signs of legs pulled up mid-air (Session 1, 5, 7, 8 video): a spike
+  /// above [_impact] between take-off and landing, a mean |a| in the air
+  /// above [_tuckMean] m/s², or more than [_tuckHover] s between take-off
+  /// and the first free-fall sample. Flags 7 of 9 tucked and 2 of 36 clean
+  /// video jumps; the height is right either way.
+  static const _tuckMean = 4.5, _tuckHover = 0.1;
 
   /// Quiet stance: |vertical| below [_quietLimit] m/s² and gyro below
   /// [_quietGyro] rad/s for [_quietFor] s. Replaying ±2 g recordings
@@ -390,24 +404,37 @@ class _JumpDetector {
   /// (time, bias-free vertical acceleration, saturated) since [_anchor].
   final _trace = <(double, double, bool)>[];
 
+  /// (time, |a|, push allowed, slow sample) for the last [_history] s.
+  final _recent = <(double, double, bool, bool)>[];
+
   double _still = 0,
       _armedAt = -100,
-      _push = -100,
-      _takeoff = -100,
-      _endFlight = -100,
-      _cooldown = -100,
-      _previousTime = -100,
+      _lastFreeFall = -100,
+      _pending = -100,
+      _settledAfter = -100,
       _previousMagnitude = ActivityEngine.gravity;
-  bool _airborne = false, _slow = false;
-  bool get inMotion => _airborne;
+  bool _settling = false;
+
+  /// A jump can still end here: a push was allowed within the window that a
+  /// flight starting now could reach back to.
+  bool get _armedRecently =>
+      _recent.isNotEmpty &&
+      _recent.last.$1 - _armedAt < _armWindow + _maxFlight + _confirm;
+
+  /// Steps pause only while an eligible jump may be in progress, so free
+  /// fall while jogging keeps counting once the arming window has passed.
+  bool get inMotion =>
+      _armedRecently && (_pending > 0 || _recent.last.$1 - _lastFreeFall < 0.3);
+
   void reset() {
     _still = 0;
-    _armedAt = _push = _takeoff = _endFlight = _cooldown = -100;
-    _airborne = _slow = false;
+    _armedAt = _lastFreeFall = _pending = _settledAfter = -100;
+    _settling = false;
     _quietRun = _quietSum = 0;
     _quietCount = 0;
     _anchored = false;
     _trace.clear();
+    _recent.clear();
   }
 
   /// Keeps the integration window for the take-off speed up to date.
@@ -429,7 +456,10 @@ class _JumpDetector {
       _quietCount = 0;
     }
     if (!_anchored) return;
-    if (!_airborne && t - _anchor > _maxIntegration) {
+    // A take-off lies at most [_history] s back from the current sample, and
+    // the speed needs it within [_maxIntegration] s of the anchor. Anything
+    // older can never be used; this also bounds the trace while jogging.
+    if (t - _anchor > _maxIntegration + _history) {
       _anchored = false;
       _trace.clear();
       return;
@@ -439,21 +469,19 @@ class _JumpDetector {
 
   /// Take-off speed in m/s on the same footing as the reported flight time
   /// (see class docs), or null without a usable window.
-  double? _takeoffSpeed() {
-    if (!_anchored) return null;
-    // Until 11.12.2026 this integrated on to crossing + offset, which
-    // subtracted g * offset instead of g * offset / 2 and made the take-off
-    // height about 4 cm lower than the flight height for the same jump.
+  double? _takeoffSpeed(double takeoff) {
+    if (!_anchored || _anchor > takeoff) return null;
+    if (takeoff - _anchor > _maxIntegration) return null;
     const correction =
         ActivityEngine.gravity * ActivityEngine.jumpFlightOffset / 2;
     var v = 0.0, previousT = _anchor, previousA = 0.0;
     for (final (t, a, sat) in _trace) {
       if (sat) return null;
-      if (t >= _takeoff) {
-        final f = (_takeoff - previousT) / (t - previousT);
+      if (t >= takeoff) {
+        final f = (takeoff - previousT) / (t - previousT);
         final atCrossing = previousA + (a - previousA) * f;
         return v +
-            (previousA + atCrossing) / 2 * (_takeoff - previousT) -
+            (previousA + atCrossing) / 2 * (takeoff - previousT) -
             correction;
       }
       v += (previousA + a) / 2 * (t - previousT);
@@ -461,15 +489,6 @@ class _JumpDetector {
       previousA = a;
     }
     return null;
-  }
-
-  /// Time between the previous and current sample at which the magnitude
-  /// crosses the free-fall threshold.
-  double _crossing(double t, double magnitude) {
-    final m0 = _previousMagnitude;
-    if (m0 == magnitude) return t;
-    final f = ((m0 - _freeFall) / (m0 - magnitude)).clamp(0.0, 1.0);
-    return _previousTime + (t - _previousTime) * f;
   }
 
   JumpAttempt? add(
@@ -484,7 +503,6 @@ class _JumpDetector {
   }) {
     _track(t, vertical, gyro, dt, saturated);
     final result = _add(t, magnitude, gyro, dt, gravity, armed);
-    _previousTime = t;
     _previousMagnitude = magnitude;
     return result;
   }
@@ -497,65 +515,119 @@ class _JumpDetector {
     double gravity,
     bool armed,
   ) {
-    if (t < _cooldown) return null;
     // Calibrated gravity: IMU scale errors of a few percent are common.
     _still = (magnitude - gravity).abs() < 0.8 && gyro < 0.3 ? _still + dt : 0;
-    if (!_airborne) {
-      if (armed || _still >= 0.5) _armedAt = t;
-      // A countermovement (dip, then push) takes about 1 s after standing.
-      if (t - _armedAt < _armWindow && magnitude > _impact) _push = t;
-      if (t - _push < 0.5 && magnitude < _freeFall) {
-        _airborne = true;
-        _takeoff = _crossing(t, magnitude);
-        _endFlight = -100;
-        _slow = dt > 0.025;
-      }
+    if (armed || _still >= 0.5) _armedAt = t;
+    _recent.add((t, magnitude, t - _armedAt < _armWindow, dt > 0.025));
+    while (t - _recent.first.$1 > _history) {
+      _recent.removeAt(0);
+    }
+    // After a landing its impact must not serve as the next push-off.
+    if (_settling) {
+      if (magnitude > _impact) _settledAfter = t;
+      if (t - _settledAfter > 0.1) _settling = false;
+    }
+    if (magnitude < _freeFall) {
+      _lastFreeFall = t;
+      _pending = -100; // Free fall again: that spike was in the air.
       return null;
     }
-    _slow |= dt > 0.025;
-    if (magnitude >= _freeFall && _previousMagnitude < _freeFall) {
-      _endFlight = _crossing(t, magnitude);
-    }
-    if (magnitude > _impact) {
-      if (_endFlight - _takeoff < _minFlight) {
-        // Still pushing off: the dip was vibration, not flight.
-        _airborne = false;
-        _push = t;
-        return null;
+    if (_pending > 0) {
+      if (t - _pending < _confirm) return null;
+      final result = _analyse(gravity);
+      _pending = -100;
+      if (result != null) {
+        _settling = true;
+        _settledAfter = t;
       }
-      return _finish(t, landed: true);
+      return result;
     }
-    if (magnitude >= _freeFall && t - _endFlight > _landingWait) {
-      if (_endFlight - _takeoff < _minFlight) {
-        _airborne = false; // Brief dip without a jump; keep the push window.
-        return null;
-      }
-      return _finish(t, landed: false);
+    if (magnitude > _impact &&
+        _previousMagnitude <= _impact &&
+        t - _lastFreeFall < 0.3 &&
+        _armedRecently) {
+      _pending = t;
     }
-    if (t - _takeoff > 0.85 + _landingWait) reset();
     return null;
   }
 
-  JumpAttempt? _finish(double t, {required bool landed}) {
-    final measured = _endFlight - _takeoff;
-    // Validity uses the raw measurement: the offset calibrates the value and
-    // must not change which jumps are detected.
-    final valid = measured >= 0.12 && measured <= 0.85 && landed && !_slow;
-    final flight = measured - ActivityEngine.jumpFlightOffset;
-    final result = JumpAttempt(
-      at: t,
+  /// Interpolated time between samples i-1 and i at which |a| crosses [level].
+  double _cross(int i, double level) {
+    final (t0, m0, _, _) = _recent[i - 1];
+    final (t1, m1, _, _) = _recent[i];
+    if (m0 == m1) return t1;
+    return t0 + (t1 - t0) * ((m0 - level) / (m0 - m1)).clamp(0.0, 1.0);
+  }
+
+  JumpAttempt? _analyse(double gravity) {
+    final r = _recent;
+    // Back from the impact to the last free-fall sample: landing.
+    var k = r.length - 1;
+    while (k > 0 && r[k].$1 > _pending) {
+      k--;
+    }
+    while (k > 0 && r[k].$2 >= _freeFall) {
+      k--;
+    }
+    if (k == 0) return null;
+    final landing = _cross(k + 1, _freeFall);
+    // Runs above the impact level before the flight, newest last.
+    final runs = <(int, int, double)>[];
+    int? runStart;
+    var impulse = 0.0;
+    for (var i = 0; i <= k; i++) {
+      final (t, m, _, _) = r[i];
+      final inRun = m > _impact &&
+          t > _settledAfter &&
+          landing - t <= _maxFlight &&
+          landing - t >= 0.08;
+      if (inRun) {
+        runStart ??= i;
+        impulse += m - gravity;
+      } else if (runStart != null) {
+        runs.add((runStart, i - 1, impulse));
+        runStart = null;
+        impulse = 0;
+      }
+    }
+    if (runStart != null) runs.add((runStart, k, impulse));
+    final pushes = runs.where((run) => r[run.$1].$3 || r[run.$2].$3);
+    if (pushes.isEmpty) return null;
+    final main = pushes.reduce((a, b) => b.$3 > a.$3 ? b : a);
+    var p = main.$2 + 1;
+    while (p <= k && r[p].$2 >= _unloaded * gravity) {
+      p++;
+    }
+    if (p > k) return null;
+    final takeoff = _cross(p, _unloaded * gravity);
+    final raw = landing - takeoff;
+    // The landing crossing interpolates towards sample k + 1, so its gap
+    // counts as well.
+    var sum = 0.0, firstFreeFall = landing, slow = r[k + 1].$4;
+    for (var i = p; i <= k; i++) {
+      sum += r[i].$2;
+      slow |= r[i].$4;
+      if (r[i].$2 < _freeFall && firstFreeFall == landing) {
+        firstFreeFall = r[i].$1;
+      }
+    }
+    final legPull = runs.any((run) => run.$1 > main.$2) ||
+        sum / (k - p + 1) > _tuckMean ||
+        firstFreeFall - takeoff > _tuckHover;
+    final valid = raw >= _minRaw && raw <= _maxRaw && !slow;
+    final flight = raw - ActivityEngine.jumpFlightOffset;
+    return JumpAttempt(
+      at: r.last.$1,
       flightSeconds: flight,
       heightCm:
           valid ? ActivityEngine.gravity * flight * flight / 8 * 100 : null,
-      takeoffSpeed: _takeoffSpeed(),
+      takeoffSpeed: _takeoffSpeed(takeoff),
+      legPull: legPull,
       reason: valid
           ? null
-          : _slow
+          : slow
               ? 'Sample rate too low'
               : 'Unclear take-off or landing',
     );
-    reset();
-    _cooldown = t + 0.8;
-    return result;
   }
 }
