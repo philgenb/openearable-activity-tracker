@@ -49,6 +49,7 @@ class JumpAttempt {
     required this.flightSeconds,
     this.heightCm,
     this.takeoffSpeed,
+    this.legPull = false,
     this.reason,
   });
   final double at, flightSeconds;
@@ -57,11 +58,18 @@ class JumpAttempt {
   /// Vertical take-off speed in m/s, matched to the reported flight time so
   /// that a clean jump gives the same height both ways; null if not measured.
   final double? takeoffSpeed;
+
+  /// Signs of legs pulled up mid-air in the head signal (spike or no free
+  /// fall in the air). The height stays valid: since 13.12.2026 the take-off
+  /// is found before these signs. Flagged 7 of 9 tucked and 2 of 36 clean
+  /// video jumps.
+  final bool legPull;
   final String? reason;
 
   /// Allowed gap between both heights: [toleranceCm] or [toleranceShare] of
-  /// the take-off height, whichever is larger. Placeholders until the first
-  /// ±8 g video session; tucked legs added 10–15 cm in the ±2 g sessions.
+  /// the take-off height, whichever is larger. On ±8 g video (13.12.2026)
+  /// clean jumps stayed within 2 cm, tucked ones had 8-31 cm more take-off
+  /// height than flight height.
   static const toleranceCm = 5.0, toleranceShare = 0.3;
 
   /// Height from the take-off speed, h = v² / 2g.
@@ -70,8 +78,10 @@ class JumpAttempt {
     return v == null || v <= 0 ? null : v * v / (2 * 9.80665) * 100;
   }
 
-  /// Flight-time height minus take-off height. Positive: the flight lasted
-  /// longer than the push-off allows, e.g. tucked legs or bent-knee landing.
+  /// Flight-time height minus take-off height. Negative: the push-off was
+  /// stronger than the flight shows, seen with legs pulled up. Positive: the
+  /// flight lasted longer than the push-off allows, e.g. landing on bent
+  /// knees (physically expected, not yet seen on video).
   double? get heightGapCm => heightCm == null || takeoffHeightCm == null
       ? null
       : heightCm! - takeoffHeightCm!;
@@ -84,16 +94,19 @@ class JumpAttempt {
         math.max(toleranceCm, takeoffHeightCm! * toleranceShare);
   }
 
+  /// Whether the jump gets a technique warning in the UI.
+  bool get warning => legPull || consistent == false;
+
   /// Short plain-language result of the cross-check for the UI.
   String get crossCheck {
     final gap = heightGapCm;
+    if (legPull || (consistent == false && gap! < 0)) {
+      return 'Legs pulled up?';
+    }
     if (gap == null) return 'Take-off not measured';
-    final value = '${gap.abs().toStringAsFixed(0)} cm';
     return consistent!
         ? 'Take-off agrees · ${takeoffHeightCm!.toStringAsFixed(1)} cm'
-        : gap > 0
-            ? 'Flight $value too long · legs tucked?'
-            : 'Flight $value too short · early landing?';
+        : 'Landed on bent knees? · ${gap.toStringAsFixed(0)} cm longer flight';
   }
 
   Map<String, dynamic> toJson() => {
@@ -103,6 +116,7 @@ class JumpAttempt {
         'takeoffSpeed': takeoffSpeed,
         'takeoffHeightCm': takeoffHeightCm,
         'consistent': consistent,
+        'legPull': legPull,
         'reason': reason,
       };
   factory JumpAttempt.fromJson(Map<String, dynamic> j) => JumpAttempt(
@@ -110,6 +124,7 @@ class JumpAttempt {
         flightSeconds: (j['flightSeconds'] as num).toDouble(),
         heightCm: (j['heightCm'] as num?)?.toDouble(),
         takeoffSpeed: (j['takeoffSpeed'] as num?)?.toDouble(),
+        legPull: j['legPull'] as bool? ?? false,
         reason: j['reason'] as String?,
       );
 }

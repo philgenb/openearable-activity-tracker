@@ -96,7 +96,7 @@ Future<void> main(List<String> arguments) async {
       }
       results.add({
         'file': path,
-        'algorithmVersion': 'heuristic-4',
+        'algorithmVersion': 'heuristic-6',
         'initialCalibrationRestored': initialCalibration != null,
         'calibratedAtEnd': engine.calibrated,
         'samples': samples,

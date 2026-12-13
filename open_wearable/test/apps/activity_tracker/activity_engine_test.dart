@@ -180,6 +180,7 @@ void main() {
     r.jump();
     expect(r.jumps, hasLength(1));
     expect(r.jumps.single.heightCm, closeTo(_height(_reported(0.4)), 1.1));
+    expect(r.jumps.single.legPull, isFalse);
     expect(r.steps, 0);
   });
   test('clipped impacts keep the height, slow samples do not', () {
@@ -197,10 +198,11 @@ void main() {
     expect(slow.jumps.single.heightCm, isNull);
   });
   group('take-off speed cross-check', () {
-    // Speed at the crossing is 2.6 m/s, so a ballistic head flies
+    // Speed at the crossing is about 2.6 m/s, so a ballistic head flies
     // 2 * 2.6 / g = 0.53 s: the default 53 flight samples. Both heights then
-    // use the same 40 ms offset, which takes g * 0.04 / 2 off the speed.
-    const toeOffSpeed = 2.6 - ActivityEngine.gravity * 0.02;
+    // use the same offset, which takes g * offset / 2 off the speed.
+    const toeOffSpeed =
+        2.6 - ActivityEngine.gravity * ActivityEngine.jumpFlightOffset / 2;
     final toeOffHeight =
         toeOffSpeed * toeOffSpeed / (2 * ActivityEngine.gravity) * 100;
 
@@ -217,7 +219,7 @@ void main() {
     });
 
     test('flags a flight longer than the push-off allows', () {
-      // Same push-off, 0.12 s more flight: tucked legs or bent-knee landing.
+      // Same push-off, 0.12 s more flight than it allows: bent-knee landing.
       final r = _Replay()..still();
       r.engine.select(ActivityKind.jumps);
       r.countermovement(flightSamples: 65);
@@ -225,7 +227,8 @@ void main() {
       expect(j.takeoffHeightCm, closeTo(toeOffHeight, 2));
       expect(j.heightGapCm, greaterThan(10));
       expect(j.consistent, isFalse);
-      expect(j.crossCheck, contains('legs tucked'));
+      expect(j.crossCheck, startsWith('Landed on bent knees?'));
+      expect(j.warning, isTrue);
       expect(j.heightCm, isNotNull, reason: 'flight height stays reported');
     });
 
@@ -283,12 +286,12 @@ void main() {
     expect(r.jumps.single.heightCm, isNotNull);
     expect(r.jumps.single.flightSeconds, lessThan(0.12));
   });
-  test('real-world take-off: slow dip, push vibration, no still stance', () {
-    // Shape of an ear-worn recording (2026-11-13): ~1 s countermovement,
-    // single-sample dips below the free-fall threshold while pushing off and
-    // a fidgeting head before the jump. The 2.4 dip is followed by another
-    // push sample, so take-off is the 7.7 -> 3.2 crossing. The 4.0/3.7 bump
-    // right after it is head oscillation and must not end the flight.
+  test('a spike right after unloading does not restart the take-off', () {
+    // Shape of an ear-worn recording (2026-11-13) with a fidgeting head, a
+    // slow dip and a strong push. Right after the head unloads (20 -> 2.4) a
+    // single 12.4 sample follows. Until 13.12.2026 it restarted the take-off
+    // search; on 240 fps video such spikes come with the feet already up
+    // (Session 8), so the take-off stays at the first unloading.
     final r = _Replay()..still();
     r.engine.select(ActivityKind.jumps);
     for (var i = 0; i < 100; i++) {
@@ -311,10 +314,16 @@ void main() {
     }
     r.still(1);
     expect(r.jumps, hasLength(1));
-    // Take-off 0.67 ms before the 3.2 sample, landing 1.32 ms after the
-    // last free-fall sample: 0.39 s + both offsets.
-    expect(r.jumps.single.flightSeconds, closeTo(_reported(0.392), 0.001));
+    // Head unloads (0.75 g) between the last 20 and the 2.4 sample, the
+    // landing crossing is 1.3 ms after the last free-fall sample.
+    const takeoff = 0.01 * (20 - 0.75 * ActivityEngine.gravity) / (20 - 2.4);
+    const landing = 0.45 + 0.01 * 2.5 / 19;
+    expect(
+      r.jumps.single.flightSeconds,
+      closeTo(_reported(landing - takeoff), 0.001),
+    );
     expect(r.jumps.single.heightCm, isNotNull);
+    expect(r.jumps.single.legPull, isTrue, reason: 'spike in the air');
   });
   test('in-air bumps without impact neither split nor end the flight', () {
     // Video comparison (2026-11-15): pulling the legs up lifts |a| at the
@@ -345,13 +354,53 @@ void main() {
     expect(r.jumps, hasLength(1));
     expect(r.jumps.single.flightSeconds, closeTo(_reported(0.41), 0.01));
     expect(r.jumps.single.heightCm, isNotNull);
-    // A long lift without impact is no landing: report it, but no height.
+    // A longer lift is still in the air (Session 8 hop into a deep squat):
+    // only the impact lands.
     flight(List.filled(15, 6));
     expect(r.jumps, hasLength(2));
-    expect(r.jumps.last.heightCm, isNull);
+    expect(r.jumps.last.flightSeconds, closeTo(_reported(0.526), 0.002));
+  });
+  test('legs pulled up: take-off kept, spikes in the air flagged', () {
+    // Session 8 (13.12.2026): with the legs pulled up the head hangs at
+    // about 0.5 g after toe-off, then falls freely and spikes once more
+    // before landing. Height comes from the first unloading; the spike is no
+    // landing because free fall follows it.
+    final r = _Replay()..still();
+    r.engine.select(ActivityKind.jumps);
+    r.still(1);
+    for (var i = 0; i < 15; i++) {
+      r.sample(25);
+    }
+    for (var i = 0; i < 12; i++) {
+      r.sample(5); // Unloaded, not yet in free fall: 0.12 s hover.
+    }
+    for (var i = 0; i < 15; i++) {
+      r.sample(1);
+    }
+    r.sample(14);
+    r.sample(14);
+    for (var i = 0; i < 20; i++) {
+      r.sample(1);
+    }
+    for (var i = 0; i < 8; i++) {
+      r.sample(25);
+    }
+    r.still(1);
+    expect(r.jumps, hasLength(1));
+    // Unloading 0.53 sample after the last push sample, landing 0.13 sample
+    // after the last free-fall sample.
+    const takeoff = 0.01 * (25 - 0.75 * ActivityEngine.gravity) / 20;
+    const landing = 0.49 + 0.01 * 2.5 / 24;
+    expect(
+      r.jumps.single.flightSeconds,
+      closeTo(_reported(landing - takeoff), 0.001),
+    );
+    expect(r.jumps.single.legPull, isTrue);
+    expect(r.jumps.single.crossCheck, 'Legs pulled up?');
   });
   test('interpolates take-off and landing between samples', () {
-    // Piecewise-linear profile: the 3.5 m/s² crossings fall between samples
+    // Piecewise-linear profile: the crossings (take-off at 0.75 g, landing at
+    // 3.5 m/s²) fall between samples
     // and move with the sampling phase. Without interpolation the error
     // would reach one sample period (10 ms).
     double profile(double t) {
@@ -364,7 +413,8 @@ void main() {
       return ActivityEngine.gravity;
     }
 
-    const truth = (0.6 + 0.04 * 3.3 / 16.8) - (0.1 + 0.04 * 11.5 / 14.8);
+    const truth = (0.6 + 0.04 * 3.3 / 16.8) -
+        (0.1 + 0.04 * (15 - 0.75 * ActivityEngine.gravity) / 14.8);
     for (final phase in [0.0, 0.0025, 0.005, 0.0075]) {
       final r = _Replay()..still();
       r.engine.select(ActivityKind.jumps);
